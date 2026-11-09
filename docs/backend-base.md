@@ -9,16 +9,18 @@
 
 1. [Estado atual da solução](#1-estado-atual-da-solução)
 2. [Estrutura de pastas completa](#2-estrutura-de-pastas-completa)
-3. [Domain](#3-domain)
-4. [Application](#4-application)
-5. [Infra](#5-infra)
-6. [Api](#6-api)
-7. [Configuração ASP.NET](#7-configuração-aspnet)
-8. [Log de requisições em banco](#8-log-de-requisições-em-banco)
-9. [Testes](#9-testes)
-10. [Deploy](#10-deploy)
-11. [Ordem sugerida de desenvolvimento](#11-ordem-sugerida-de-desenvolvimento)
-12. [Pontos em aberto](#12-pontos-em-aberto)
+3. [Ordem de desenvolvimento](#3-ordem-de-desenvolvimento)
+4. [Configuração base e Serilog](#4-configuração-base-e-serilog)
+5. [Identity e banco](#5-identity-e-banco)
+6. [Usuário atual, filtro global e erros](#6-usuário-atual-filtro-global-e-erros)
+7. [Domain](#7-domain)
+8. [Application](#8-application)
+9. [Infra](#9-infra)
+10. [Api](#10-api)
+11. [Log de requisições em banco](#11-log-de-requisições-em-banco)
+12. [Testes](#12-testes)
+13. [Deploy](#13-deploy)
+14. [Pontos em aberto](#14-pontos-em-aberto)
 
 ---
 
@@ -250,18 +252,739 @@ Features/Workouts/
 
 ---
 
-## 3. Domain
+## 3. Ordem de desenvolvimento
 
-Regras que guiam esta camada:
+Primeiro uma fundação mínima, depois uma feature completa de cada vez. Fazer todas as entidades,
+depois todos os repositórios e depois todos os casos de uso deixaria tudo parado até o fim, e um erro
+de desenho só apareceria repetido em dez entidades. Configurar tudo antes de existir endpoint também
+não funciona: log em banco e paginação ficariam sem o que testar.
 
-- Sem nenhuma referência externa. Nada de atributo do EF (`[Key]`, `[MaxLength]`) — isso vai nas
-  `Configurations`.
-- `set` privado: a entidade só muda por método, e o método garante a regra.
-- Construtor sem parâmetro `private` (o EF precisa dele); quem cria usa o construtor público ou um
-  método de fábrica.
-- Coleções expostas como `IReadOnlyCollection`, com uma `List` privada por trás.
+O critério é uma pergunta: **deixar para depois obriga a mexer em todas as features?** Se obriga, vem
+antes. Identity, `DbContext`, `ICurrentUser`, filtro global e formato de erro mudam o jeito de escrever
+toda feature. Log em banco e deploy só se plugam ao que já existe.
 
-### Common
+Cada passo termina com algo rodando, e cada um apoia o seguinte.
+
+1. **Referências e pacotes** (seção 1). Corrigir os caminhos dos testes. Compila vazia.
+2. **Configuração base e Serilog** ([seção 4](#4-configuração-base-e-serilog)): `appsettings`, Options,
+   Serilog, JSON, `ProblemDetails`, health check e pipeline. `/health` responde.
+3. **Identity + DbContext + primeira migration** ([seção 5](#5-identity-e-banco)). Inclui rate limit,
+   OpenAPI com bearer, senha e role `Admin`. Registrar e logar pelo Scalar.
+4. **`ICurrentUser`, filtro global, `GlobalExceptionHandler`**
+   ([seção 6](#6-usuário-atual-filtro-global-e-erros)). A fundação de tudo o que vem depois.
+5. **Profile**: a feature mais simples (1:1, sem lista). Valida o caminho inteiro: request →
+   validator → caso de uso → repositório → mapping → response.
+6. **WeightEntries**: primeiro CRUD e primeira lista paginada (`PaginationParameters`,
+   `PagedResponse<T>`, `ToPagedResponseAsync`).
+7. **Log em banco** ([seção 11](#11-log-de-requisições-em-banco)): entra aqui porque já há endpoint,
+   paginação e erro para testar, e ajuda a diagnosticar tudo o que vem depois.
+8. **Exercises**: seed global, filtro com `UserId` nulo, arquivamento, `search` com collation.
+9. **Workouts**: primeiro agregado com filhos.
+10. **WorkoutSessions**: idempotência, volume e PR. A parte mais rica do domínio.
+11. **CardioSessions**: repete o padrão da sessão, mais simples.
+12. **Dashboard e progresso por exercício**: só leitura, consultas agregadas.
+13. **Deploy** ([seção 13](#13-deploy)): pode vir antes, assim que houver algo para publicar.
+
+Testes de integração de isolamento e idempotência entram junto com os passos 5 e 10.
+
+### Ordem dentro de uma feature
+
+As features são os passos 5, 6 e 8 a 12. As [seções 7](#7-domain) a [10](#10-api) estão organizadas
+por camada, para consulta: pegue de cada uma só o que a feature da vez precisa, de dentro para fora.
+
+1. Entidade
+2. Request, response e validator
+3. Caso de uso, escrevendo a interface do repositório conforme ele precisar
+4. Configuration e repositório na `Infra`
+5. Migration
+6. Controller
+7. Teste no Scalar
+
+---
+
+## 4. Configuração base e Serilog
+
+Passo 2 da ordem. Entra só o que não depende de banco nem de usuário. No fim, a API sobe e `/health`
+responde.
+
+### appsettings
+
+A connection string não aparece em nenhum dos três: ela é segredo.
+
+`RateLimiting` e `Auth` entram na [seção 5](#5-identity-e-banco), e `ApiLogging`, na
+[seção 11](#11-log-de-requisições-em-banco).
+
+`appsettings.json`:
+
+```json
+{
+  "AllowedHosts": "*",
+  "Serilog": {
+    "MinimumLevel": {
+      "Default": "Information",
+      "Override": {
+        "Microsoft.AspNetCore": "Warning",
+        "Microsoft.EntityFrameworkCore": "Warning"
+      }
+    },
+    "WriteTo": [
+      { "Name": "Console" }
+    ],
+    "Enrich": [ "FromLogContext" ]
+  },
+  "Cors": {
+    "AllowedOrigins": []
+  }
+}
+```
+
+`appsettings.Development.json`:
+
+```json
+{
+  "Serilog": {
+    "WriteTo": [
+      { "Name": "Console" },
+      {
+        "Name": "File",
+        "Args": {
+          "path": "Logs/projeto-academia-.log",
+          "rollingInterval": "Day",
+          "retainedFileCountLimit": 7
+        }
+      }
+    ]
+  },
+  "Cors": {
+    "AllowedOrigins": [ "http://localhost:8081" ]
+  }
+}
+```
+
+`appsettings.Production.json`:
+
+```json
+{
+  "AllowedHosts": "<nome-do-app>.azurewebsites.net",
+  "Serilog": {
+    "WriteTo": [
+      {
+        "Name": "Console",
+        "Args": {
+          "formatter": "Serilog.Formatting.Compact.CompactJsonFormatter, Serilog.Formatting.Compact"
+        }
+      }
+    ]
+  }
+}
+```
+
+> Arrays do `appsettings` se mesclam **por índice**, não por substituição. O `WriteTo[0]` de produção
+> completa o `Console` da base, e é por isso que os três arquivos mantêm o `Console` na posição 0.
+
+`AllowedHosts` restrito faz a API recusar requisição com `Host` desconhecido. Se você apontar um
+domínio próprio, ele entra nesse valor, separado por `;`.
+
+### Variáveis e segredos
+
+| Configuração | Desenvolvimento | Produção (App Service) | Segredo? |
+|---|---|---|---|
+| `ConnectionStrings:Default` | `dotnet user-secrets` | connection string `Default` ou `ConnectionStrings__Default` | sim |
+| `ASPNETCORE_ENVIRONMENT` | `launchSettings.json` | `Production` (padrão) | não |
+| `Cors:AllowedOrigins` | `appsettings.Development.json` | `Cors__AllowedOrigins__0`, só com cliente web | não |
+| `RateLimiting:Auth:*` | `appsettings.json` | `RateLimiting__Auth__PermitLimit`, se precisar ajustar | não |
+| `Auth:*` | `appsettings.json` | `Auth__RefreshTokenDays`, se precisar ajustar | não |
+| `ApiLogging:*` | `appsettings.json` | `ApiLogging__RetentionDays`, se precisar ajustar | não |
+
+Nas variáveis de ambiente, `__` faz o papel do `:`.
+
+### Serilog
+
+`AddSerilog` lê tudo da seção `Serilog`, e `UseSerilogRequestLogging` troca as várias linhas de log
+por requisição do ASP.NET por uma só, com método, rota, status e tempo. O código não muda: continua
+injetando `ILogger<T>`.
+
+A seção `Logging` do `appsettings.json` deixa de ter efeito com o Serilog no lugar. Pode apagar.
+
+Console em todos os ambientes (é o que o App Service captura), JSON em produção e arquivo só em
+Development. A pasta `Logs/` já está no `.gitignore` do repo da API.
+
+**Serilog e a tabela `api_logs` são mecanismos separados.** O Serilog é o log operacional, em texto
+corrido. A tabela é o diagnóstico consultável pela API ([seção 11](#11-log-de-requisições-em-banco)).
+
+### ApiConfigurationExtensions
+
+Tudo que é assunto do host mora em `Configuration/ApiConfigurationExtensions.cs`. O método público
+chama um método privado por tema, e cada um aparece abaixo com o seu motivo. As seções 5, 6 e 11
+acrescentam linhas a ele, conforme cada peça passa a existir.
+
+```csharp
+namespace ProjetoAcademiaAPI.Api.Configuration;
+
+public static class ApiConfigurationExtensions
+{
+    public const string CorsPolicy = "AllowFrontend";
+
+    public static IServiceCollection AddApiConfiguration(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddValidatedOptions<AppCorsOptions>(AppCorsOptions.SectionName);
+
+        services.AddHealthChecks();
+
+        services.AddApiWeb();
+        services.AddApiCors(configuration);
+        services.AddApiForwardedHeaders();
+
+        return services;
+    }
+
+    // Os métodos privados estão nas subseções abaixo.
+}
+```
+
+### Options tipadas
+
+Falha cedo: configuração inválida derruba a API **na subida**, com uma mensagem clara, e não na
+primeira requisição que usar o valor.
+
+```csharp
+private static void AddValidatedOptions<T>(this IServiceCollection services, string section) where T : class =>
+    services.AddOptions<T>()
+        .BindConfiguration(section)
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+```
+
+```csharp
+// "Cors" e não "CorsOptions": esse nome já existe no ASP.NET.
+public sealed class AppCorsOptions
+{
+    public const string SectionName = "Cors";
+
+    public string[] AllowedOrigins { get; init; } = [];
+}
+```
+
+As outras duas classes de Options vêm com quem as usa: `AuthRateLimitOptions` na
+[seção 5](#5-identity-e-banco) e `ApiLoggingOptions` na [seção 11](#11-log-de-requisições-em-banco).
+
+### JSON, erros e OpenAPI
+
+```csharp
+private static void AddApiWeb(this IServiceCollection services)
+{
+    // Os dois registros são necessários: AddJsonOptions vale para os controllers, e
+    // ConfigureHttpJsonOptions vale para o MapIdentityApi e é o que o OpenAPI lê para descrever
+    // os schemas. Só com o primeiro, a API responde "Working" e a documentação diz número.
+    services.AddControllers()
+        .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+    services.ConfigureHttpJsonOptions(options =>
+        options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+    services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
+        context.ProblemDetails.Extensions["traceId"] = context.HttpContext.GetTraceId());
+
+    services.AddOpenApi();
+}
+```
+
+`GetTraceId` é a primeira peça de `Logging/HttpContextLogExtensions.cs`. Ela entra já aqui porque o
+`ProblemDetails` depende dela. O resto da classe vem com o log em banco.
+
+```csharp
+internal static class HttpContextLogExtensions
+{
+    // Um só jeito de obter o id: é ele que liga o ProblemDetails ao registro em api_logs.
+    public static string GetTraceId(this HttpContext context) =>
+        Activity.Current?.Id ?? context.TraceIdentifier;
+}
+```
+
+Para os comentários `///` dos controllers irem para o OpenAPI, no `ProjetoAcademiaAPI.Api.csproj`:
+
+```xml
+<PropertyGroup>
+  <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  <NoWarn>$(NoWarn);CS1591</NoWarn>   <!-- sem isso, todo membro público sem /// gera aviso -->
+</PropertyGroup>
+```
+
+OpenAPI e Scalar só existem em Development: em produção, a API não publica o próprio mapa.
+
+### CORS
+
+```csharp
+private static void AddApiCors(this IServiceCollection services, IConfiguration configuration)
+{
+    var origins = configuration.GetSection(AppCorsOptions.SectionName).Get<AppCorsOptions>()?.AllowedOrigins ?? [];
+
+    services.AddCors(options => options.AddPolicy(CorsPolicy, policy => policy
+        .WithOrigins(origins)
+        .AllowAnyHeader()
+        .AllowAnyMethod()));
+}
+```
+
+**CORS é regra de navegador.** Quem bloqueia é o navegador, ao ler a resposta. O APK não passa por
+ele, então essa política não afeta o app, e também não protege a API: `curl` ou um app qualquer
+chama igual. Só serve para o Expo Web e para um eventual cliente web.
+
+- **Sem `AllowCredentials`:** isso existe para cookie. Aqui a auth é bearer, no header
+  `Authorization`.
+- **Sem `WithExposedHeaders`:** a paginação vai no corpo, não em header. O ControleBacklogs precisa
+  dele por causa do `X-Pagination`.
+- **Origens:** vazia na base, `http://localhost:8081` (Expo Web) em Development. Em produção, só se
+  existir cliente web, por `Cors__AllowedOrigins__0`.
+
+### ForwardedHeaders
+
+```csharp
+private static void AddApiForwardedHeaders(this IServiceCollection services) =>
+    services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+
+        // Por padrão só proxies em loopback são confiáveis, e o proxy do App Service não é um deles.
+        options.KnownIPNetworks.Clear();
+        options.KnownProxies.Clear();
+    });
+```
+
+**Risco:** com as listas limpas, a API confia em qualquer proxy. Se alguém alcançar a API sem passar
+pelo App Service, pode forjar o `X-Forwarded-For` e fugir do rate limit por IP. Hoje o App Service é a
+única entrada, então o risco é aceitável. Se a hospedagem mudar, reveja.
+
+### Health check
+
+`AddHealthChecks()` sem nenhuma checagem de banco, de propósito: `/health` serve para o App Service
+saber que o processo está vivo. Se fosse ao banco, cada verificação acordaria o Azure SQL pausado, que
+nunca dormiria. `AllowAnonymous` deixa a rota clara, e `IgnoredPaths` tira a rota do log em banco.
+
+### HTTPS e acesso pelo celular
+
+`UseHsts` e `UseHttpsRedirection` só rodam fora de Development porque o celular acessa a API local por
+http, pela rede. Em produção, ative também o **HTTPS Only** do App Service.
+
+O perfil `http` do `launchSettings.json` escuta só em `http://localhost:5290`, e o celular não alcança
+`localhost` da sua máquina. Para testar no aparelho, suba escutando em todas as interfaces e aponte
+o app para o IP do computador (o firewall do Windows precisa liberar a porta):
+
+```bash
+dotnet run --project src/ProjetoAcademiaAPI.Api --urls http://0.0.0.0:5290
+```
+
+### Program.cs
+
+As configurações saíram para `AddApiConfiguration`. No `Program.cs` fica o que importa ler de uma
+vez: a ordem do pipeline. Esta é a versão do passo 2. As [seções 5](#5-identity-e-banco) e
+[11](#11-log-de-requisições-em-banco) encaixam o que falta, e a ordem completa está no
+`Planejamento.md`.
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+// O código continua usando ILogger. O Serilog só assume a saída, lendo a seção "Serilog".
+builder.Services.AddSerilog((services, cfg) => cfg
+    .ReadFrom.Configuration(builder.Configuration)
+    .ReadFrom.Services(services));
+
+// Assuntos do host: Options, JSON, erros, OpenAPI, CORS
+builder.Services.AddApiConfiguration(builder.Configuration);
+
+var app = builder.Build();
+
+// Antes de tudo. Atrás do proxy do App Service, a requisição chega como http e com o IP do
+// proxy. Redirecionamento, rate limit por IP e log dependem do valor real.
+app.UseForwardedHeaders();
+
+// Por fora de quase tudo, para medir a requisição inteira e registrar o status final.
+app.UseSerilogRequestLogging();
+
+// Pega exceção de qualquer ponto abaixo dele.
+app.UseExceptionHandler();
+
+// Só fora de Development: em casa o celular acessa a API por http, pela rede local.
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+    app.UseHttpsRedirection();
+}
+
+// Antes do rate limiter, para a 429 levar os headers de CORS. Sem eles o navegador esconde a
+// resposta do front web. Também responde o preflight, que não leva token.
+app.UseCors(ApiConfigurationExtensions.CorsPolicy);
+
+// Endpoints
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+    app.MapScalarApiReference();
+}
+
+app.MapHealthChecks("/health").AllowAnonymous();
+
+app.MapControllers();
+
+app.Run();
+
+public partial class Program;   // para o WebApplicationFactory dos testes de integração enxergar
+```
+
+O `WebApplication` coloca um `UseRouting` implícito no começo do pipeline. É por isso que
+`UseCors`, `UseRateLimiter` e `UseAuthorization` enxergam a política de cada endpoint sem `UseRouting`
+explícito.
+
+---
+
+## 5. Identity e banco
+
+Passo 3 da ordem. Vem antes de qualquer entidade porque o `UserId` sai do token e toda entidade de
+usuário tem FK para `asp_net_users`. Sem login funcionando, nenhuma feature pode ser testada. No fim,
+você registra um usuário e faz login pelo Scalar.
+
+### AppDbContext
+
+Herdando de `IdentityDbContext` com `Guid` como chave, as tabelas do Identity e as suas ficam no
+mesmo contexto (e na mesma migration). Por enquanto ele só tem isso: a
+[seção 6](#6-usuário-atual-filtro-global-e-erros) acrescenta o filtro por usuário, e cada feature, o
+próprio `DbSet`.
+
+```csharp
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
+    : IdentityDbContext<IdentityUser<Guid>, IdentityRole<Guid>, Guid>(options)
+{
+    protected override void OnModelCreating(ModelBuilder builder)
+    {
+        base.OnModelCreating(builder);   // obrigatório: configura as tabelas do Identity
+
+        builder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+    }
+}
+```
+
+### DependencyInjection.cs da Infra
+
+```csharp
+public static class DependencyInjection
+{
+    public static IServiceCollection AddInfra(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddDbContext<AppDbContext>(options => options
+            .UseSqlServer(
+                configuration.GetConnectionString("Default"),
+                sql => sql.EnableRetryOnFailure(
+                    maxRetryCount: 10,
+                    maxRetryDelay: TimeSpan.FromSeconds(15),
+                    errorNumbersToAdd: null))
+            .UseSnakeCaseNamingConvention());
+
+        return services;
+    }
+}
+```
+
+### EF Core e Azure SQL
+
+Os motivos do que está no `AddInfra`:
+
+- **`EnableRetryOnFailure(10, 15 s, null)`:** o Azure SQL com auto-pause desliga quando fica ocioso e
+  leva de 30 a 60 s para acordar. Enquanto acorda, toda conexão falha. O retry espera, em vez de
+  devolver 500 no primeiro acesso do dia.
+- **Nada de acesso ao banco na subida:** sem `Migrate()` e sem seed no `Program.cs`. O ControleBacklogs
+  tirou o seed do start por afetar a inicialização, e o mesmo vale aqui.
+- **`IUnitOfWork` sem transação manual:** com o retry ligado, um `BeginTransaction` solto quebra. Um
+  `SaveChanges` já é transacional e o retry sabe repeti-lo. Se um dia precisar de transação explícita,
+  ela vai dentro de `CreateExecutionStrategy().ExecuteAsync(...)`.
+
+### Identity
+
+```csharp
+private static void AddApiIdentity(this IServiceCollection services, IConfiguration configuration)
+{
+    services
+        .AddIdentityApiEndpoints<IdentityUser<Guid>>(options =>
+        {
+            // Mínimo de 8, sem exigir maiúscula, número nem símbolo.
+            options.Password.RequiredLength = 8;
+            options.Password.RequireDigit = false;
+            options.Password.RequireLowercase = false;
+            options.Password.RequireUppercase = false;
+            options.Password.RequireNonAlphanumeric = false;
+
+            options.User.RequireUniqueEmail = true;
+        })
+        .AddRoles<IdentityRole<Guid>>()   // antes do AddEntityFrameworkStores
+        .AddEntityFrameworkStores<AppDbContext>();
+
+    services.Configure<BearerTokenOptions>(IdentityConstants.BearerScheme, options =>
+    {
+        options.BearerTokenExpiration = TimeSpan.FromMinutes(configuration.GetValue("Auth:BearerTokenMinutes", 60));
+        options.RefreshTokenExpiration = TimeSpan.FromDays(configuration.GetValue("Auth:RefreshTokenDays", 30));
+    });
+
+    services.AddAuthorizationBuilder()
+        .AddPolicy(AuthorizationPolicies.AdminOnly, policy => policy.RequireRole("Admin"));
+}
+```
+
+```csharp
+public static class AuthorizationPolicies
+{
+    public const string AdminOnly = "AdminOnly";
+}
+```
+
+**Refresh expirado sem internet não perde a sessão local.** O treino em andamento e as sessões
+pendentes estão no SQLite e não dependem do token. Quando a conexão voltar, o app pede login e envia o
+que ficou pendente. Por isso 30 dias, e não os 14 do padrão: quem passa duas semanas sem abrir o app
+não precisa logar de novo.
+
+No `AddApiConfiguration`, depois de `AddApiWeb`:
+
+```csharp
+services.AddApiIdentity(configuration);
+```
+
+### Autorização
+
+`app.MapControllers().RequireAuthorization()` exige autenticação em todos os controllers, sem precisar
+lembrar de `[Authorize]` em cada um. A exceção se declara com `[AllowAnonymous]`.
+
+**Não use `FallbackPolicy`.** Ela pegaria todo endpoint sem política, inclusive `/login` e `/register`
+do `MapIdentityApi`, que não declaram `AllowAnonymous`, e ninguém conseguiria entrar. Por isso a regra
+fica só nos controllers.
+
+### Perfil Admin
+
+`AddRoles` já aparece acima. Sem ele, o Identity não carrega as roles do usuário e a claim não entra
+no token, ou seja, `RequireRole("Admin")` nunca passaria.
+
+A role nasce por `HasData`. `Id` e `ConcurrencyStamp` fixos são obrigatórios: sem eles, cada migration
+geraria valores novos e tentaria alterar a linha. Gere os seus GUIDs e deixe-os fixos no código.
+
+```csharp
+// Persistence/Configurations/IdentityRoleConfiguration.cs
+public sealed class IdentityRoleConfiguration : IEntityTypeConfiguration<IdentityRole<Guid>>
+{
+    public void Configure(EntityTypeBuilder<IdentityRole<Guid>> builder) =>
+        builder.HasData(new IdentityRole<Guid>
+        {
+            Id = new Guid("1f0c3a7e-6f41-4d7a-9c39-0a7e2c5d8b11"),
+            Name = "Admin",
+            NormalizedName = "ADMIN",
+            ConcurrencyStamp = "7d9b1c52-3e0a-4b68-8f21-5c6a4e9d0f37"
+        });
+}
+```
+
+### Rate limit
+
+Entra junto com o Identity porque protege o grupo `/api/auth`. Primeiro as Options, depois a política.
+
+```csharp
+public sealed class AuthRateLimitOptions
+{
+    public const string SectionName = "RateLimiting:Auth";
+
+    [Range(1, 10_000)]
+    public int PermitLimit { get; init; } = 10;
+
+    [Range(1, 3_600)]
+    public int WindowSeconds { get; init; } = 60;
+}
+```
+
+> `RateLimiting:Auth` é ligada direto à classe porque `ValidateDataAnnotations` não entra em objeto
+> aninhado. Com uma classe `RateLimiting` contendo `Auth`, o `[Range]` seria ignorado sem aviso.
+
+```csharp
+private static void AddApiRateLimiter(this IServiceCollection services) =>
+    services.AddRateLimiter(options =>
+    {
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+        // Uma janela por IP. Só funciona com o UseForwardedHeaders antes: sem ele, todo mundo
+        // teria o IP do proxy e dividiria o mesmo limite.
+        options.AddPolicy(AuthRateLimitPolicy, context =>
+        {
+            var limit = context.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value;
+
+            return RateLimitPartition.GetFixedWindowLimiter(
+                partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                factory: _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = limit.PermitLimit,
+                    Window = TimeSpan.FromSeconds(limit.WindowSeconds),
+                    QueueLimit = 0
+                });
+        });
+
+        options.OnRejected = async (context, ct) =>
+        {
+            var http = context.HttpContext;
+
+            if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+                http.Response.Headers.RetryAfter = ((int)retryAfter.TotalSeconds).ToString();
+
+            var problemDetails = http.RequestServices.GetRequiredService<IProblemDetailsService>();
+            await problemDetails.TryWriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = http,
+                ProblemDetails = new()
+                {
+                    Status = StatusCodes.Status429TooManyRequests,
+                    Title = "Muitas tentativas.",
+                    Detail = "Tente novamente em alguns instantes."
+                }
+            });
+        };
+    });
+```
+
+A política vale para o grupo `/api/auth` inteiro, inclusive `/refresh`. O limite de 10 por minuto por
+IP atende o app com folga: cada aparelho faz um refresh por hora, no máximo.
+
+Em `ApiConfigurationExtensions`:
+
+```csharp
+public const string AuthRateLimitPolicy = "auth";
+
+// dentro de AddApiConfiguration
+services.AddValidatedOptions<AuthRateLimitOptions>(AuthRateLimitOptions.SectionName);
+services.AddApiRateLimiter();
+```
+
+No `appsettings.json`:
+
+```json
+"RateLimiting": {
+  "Auth": {
+    "PermitLimit": 10,
+    "WindowSeconds": 60
+  }
+},
+"Auth": {
+  "BearerTokenMinutes": 60,
+  "RefreshTokenDays": 30
+}
+```
+
+### OpenAPI com bearer
+
+Sem o transformer, o Scalar não sabe que a API usa bearer e não oferece onde colar o token. O nome
+do esquema no documento é só um rótulo, independente do esquema interno do Identity. Não declare
+`BearerFormat = "JWT"`: o token do Identity é opaco, não é JWT.
+
+```csharp
+internal sealed class BearerSecuritySchemeTransformer : IOpenApiDocumentTransformer
+{
+    private const string SchemeName = "Bearer";
+
+    public Task TransformAsync(OpenApiDocument document, OpenApiDocumentTransformerContext context, CancellationToken ct)
+    {
+        document.Components ??= new OpenApiComponents();
+        document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
+        document.Components.SecuritySchemes[SchemeName] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer"
+        };
+
+        foreach (var operation in document.Paths.Values.SelectMany(path => path.Operations!.Values))
+        {
+            operation.Security ??= [];
+            operation.Security.Add(new OpenApiSecurityRequirement
+            {
+                [new OpenApiSecuritySchemeReference(SchemeName, document)] = []
+            });
+        }
+
+        return Task.CompletedTask;
+    }
+}
+```
+
+No `AddApiWeb`, troque o `AddOpenApi()` por:
+
+```csharp
+services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
+```
+
+### Program.cs: o que entra neste passo
+
+```csharp
+// Antes de AddApiConfiguration
+builder.Services.AddInfra(builder.Configuration);
+```
+
+No pipeline, depois de `UseCors`:
+
+```csharp
+// Antes da autenticação, para barrar cedo, sem gastar trabalho com quem já passou do limite.
+app.UseRateLimiter();
+
+// Quem é o usuário; depois, o que ele pode fazer.
+app.UseAuthentication();
+app.UseAuthorization();
+```
+
+Nos endpoints, depois de `MapHealthChecks`. O `MapControllers` passa a exigir autenticação:
+
+```csharp
+app.MapGroup("/api/auth")
+    .RequireRateLimiting(ApiConfigurationExtensions.AuthRateLimitPolicy)
+    .MapIdentityApi<IdentityUser<Guid>>();
+
+app.MapControllers().RequireAuthorization();
+```
+
+### Segredos e migrations
+
+```bash
+# dentro de src/ProjetoAcademiaAPI.Api
+dotnet user-secrets init
+dotnet user-secrets set "ConnectionStrings:Default" "Server=localhost;Database=ProjetoAcademia;..."
+```
+
+```bash
+# na raiz de ProjetoAcademiaAPI
+dotnet ef migrations add Initial -p src/ProjetoAcademiaAPI.Infra -s src/ProjetoAcademiaAPI.Api -o Persistence/Migrations
+dotnet ef database update      -p src/ProjetoAcademiaAPI.Infra -s src/ProjetoAcademiaAPI.Api
+```
+
+`database update` é só para o banco local. Em produção, ver a [seção 13](#13-deploy).
+
+### Vincular o Admin
+
+Só faz diferença a partir do log em banco, cujos endpoints exigem a role.
+
+O vínculo com o usuário é manual, por SQL, sem seed na subida. Rode uma vez, depois de se registrar
+no app:
+
+```sql
+-- Com snake_case, as tabelas do Identity viram asp_net_users, asp_net_user_roles.
+-- Confira os nomes na migration gerada antes de rodar.
+INSERT INTO asp_net_user_roles (user_id, role_id)
+SELECT u.id, '1f0c3a7e-6f41-4d7a-9c39-0a7e2c5d8b11'
+FROM asp_net_users u
+WHERE u.normalized_email = 'SEU@EMAIL.COM';
+```
+
+A role muda no **próximo refresh do token**: é nele que o Identity remonta as claims a partir do
+banco. Até lá, o token atual continua sem a claim, então faça login de novo ou espere o refresh.
+
+---
+
+## 6. Usuário atual, filtro global e erros
+
+Passo 4 da ordem e última parte da fundação. Depois dela, toda feature já nasce filtrada por usuário
+e com erro em `ProblemDetails`.
+
+### Common e exceções do Domain
+
+O filtro precisa de `IUserOwned`, e o handler de erro precisa das exceções. O resto do `Domain` entra
+com as features.
 
 ```csharp
 namespace ProjetoAcademiaAPI.Domain.Common;
@@ -282,6 +1005,208 @@ public interface IUserOwned
     Guid UserId { get; }
 }
 ```
+
+```csharp
+public class DomainException(string message) : Exception(message);        // vira 400
+public sealed class NotFoundException(string message) : DomainException(message);  // vira 404
+public sealed class ConflictException(string message) : DomainException(message);  // vira 409
+```
+
+### ICurrentUser e IUnitOfWork
+
+```csharp
+namespace ProjetoAcademiaAPI.Application.Abstractions;
+
+public interface ICurrentUser
+{
+    Guid UserId { get; }
+}
+
+public interface IUnitOfWork
+{
+    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+```
+
+### CurrentUser
+
+```csharp
+public sealed class CurrentUser(IHttpContextAccessor accessor) : ICurrentUser
+{
+    public Guid UserId
+    {
+        get
+        {
+            var value = accessor.HttpContext?.User.FindFirstValue(ClaimTypes.NameIdentifier)
+                ?? throw new UnauthorizedAccessException("Usuário não autenticado.");
+            return Guid.Parse(value);
+        }
+    }
+}
+```
+
+O valor só é lido quando uma consulta usa o filtro. Nos endpoints do Identity (login, registro), que
+não tocam nas suas entidades, ele nunca é chamado.
+
+No `AddApiConfiguration`:
+
+```csharp
+services.AddHttpContextAccessor();
+services.AddScoped<ICurrentUser, CurrentUser>();
+```
+
+### Filtro global no AppDbContext
+
+O `AppDbContext` passa a receber `ICurrentUser`, a implementar `IUnitOfWork` e a aplicar o filtro. O
+laço ainda não encontra nenhuma entidade: ele passa a valer quando a primeira `IUserOwned` entrar.
+
+```csharp
+public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ICurrentUser currentUser)
+    : IdentityDbContext<IdentityUser<Guid>, IdentityRole<Guid>, Guid>(options), IUnitOfWork
+{
+    // O filtro precisa ler uma propriedade do próprio DbContext: assim o EF reavalia o valor a cada
+    // consulta. Se capturasse o Guid direto, o primeiro usuário ficaria "congelado" no modelo.
+    private Guid CurrentUserId => currentUser.UserId;
+
+    protected override void OnModelCreating(ModelBuilder builder)
+    {
+        base.OnModelCreating(builder);   // obrigatório: configura as tabelas do Identity
+
+        builder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
+
+        // Filtro por usuário em toda entidade IUserOwned
+        foreach (var entityType in builder.Model.GetEntityTypes()
+                     .Where(t => typeof(IUserOwned).IsAssignableFrom(t.ClrType)))
+        {
+            GetType()
+                .GetMethod(nameof(ApplyUserFilter), BindingFlags.NonPublic | BindingFlags.Instance)!
+                .MakeGenericMethod(entityType.ClrType)
+                .Invoke(this, [builder]);
+        }
+    }
+
+    private void ApplyUserFilter<T>(ModelBuilder builder) where T : class, IUserOwned =>
+        builder.Entity<T>().HasQueryFilter(e => e.UserId == CurrentUserId);
+
+    // A Application não enxerga EF Core, então a violação de índice único sai daqui como uma
+    // exceção de domínio. 2601 e 2627 são os códigos do SQL Server para chave duplicada.
+    // É este overload que o SaveChangesAsync(CancellationToken) chama por dentro.
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            throw new ConflictException("Registro duplicado.");
+        }
+    }
+}
+```
+
+> Se a reflexão incomodar, a alternativa é escrever um `HasQueryFilter` por entidade — são sete
+> linhas, e fica explícito.
+
+No `AddInfra`:
+
+```csharp
+services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<AppDbContext>());
+```
+
+`IUnitOfWork` aponta para a **mesma instância** de `AppDbContext` do escopo — por isso a fábrica, e
+não `AddScoped<IUnitOfWork, AppDbContext>()` (que criaria um segundo contexto).
+
+### GlobalExceptionHandler
+
+Faz o papel que o `ErrorHandlingMiddleware` faz nos projetos de exemplo, usando o `IExceptionHandler`
+do próprio ASP.NET.
+
+```csharp
+internal sealed class GlobalExceptionHandler(
+    IProblemDetailsService problemDetailsService,
+    ILogger<GlobalExceptionHandler> logger) : IExceptionHandler
+{
+    public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken ct)
+    {
+        // Cliente desistiu (o app perdeu sinal, por exemplo). Não é falha do servidor: sem log de
+        // erro, sem corpo, e nada para o log em banco registrar como exceção. O RequestAborted separa
+        // isso de um cancelamento interno, que é erro de verdade e precisa continuar virando 500.
+        if (exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
+        {
+            context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+            return true;
+        }
+
+        ProblemDetails problem = exception switch
+        {
+            ValidationException ex => new ValidationProblemDetails(
+                ex.Errors
+                  .GroupBy(e => e.PropertyName)
+                  .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()))
+            {
+                Status = StatusCodes.Status400BadRequest,
+                Title = "Dados inválidos."
+            },
+            UnauthorizedAccessException => new() { Status = StatusCodes.Status401Unauthorized, Title = "Não autenticado." },
+            NotFoundException ex => new() { Status = StatusCodes.Status404NotFound, Title = "Não encontrado.", Detail = ex.Message },
+            ConflictException ex => new() { Status = StatusCodes.Status409Conflict, Title = "Conflito.", Detail = ex.Message },
+            DomainException ex   => new() { Status = StatusCodes.Status400BadRequest, Title = "Regra violada.", Detail = ex.Message },
+            _                    => new() { Status = StatusCodes.Status500InternalServerError, Title = "Erro inesperado." }
+        };
+
+        if (problem.Status == StatusCodes.Status500InternalServerError)
+            logger.LogError(exception, "Erro não tratado");
+
+        context.Response.StatusCode = problem.Status!.Value;
+
+        return await problemDetailsService.TryWriteAsync(new ProblemDetailsContext
+        {
+            HttpContext = context,
+            ProblemDetails = problem,
+            Exception = exception
+        });
+    }
+}
+```
+
+Ordem do `switch` importa: `NotFoundException` e `ConflictException` herdam de `DomainException`,
+então vêm antes dela.
+
+- **`UnauthorizedAccessException`:** é o que o `CurrentUser` lança sem usuário autenticado. Sem esse
+  caso viraria 500.
+- **`DbUpdateException`:** não aparece aqui. Violação de índice único chega como `ConflictException`,
+  e o envio simultâneo do mesmo `ClientId` nem sobe até o handler: o caso de uso trata e devolve a
+  sessão já gravada.
+- **`traceId`:** entra uma vez só, em `CustomizeProblemDetails`
+  ([seção 4](#4-configuração-base-e-serilog)). Assim vale também para a 429 do rate limiter e para os erros
+  gerados pelo `[ApiController]`, e é o mesmo valor gravado em `api_logs`, o que liga o erro que o
+  app recebeu ao registro do log.
+
+No `AddApiWeb`, depois de `AddProblemDetails`:
+
+```csharp
+services.AddExceptionHandler<GlobalExceptionHandler>();
+```
+
+A [seção 11](#11-log-de-requisições-em-banco) acrescenta uma linha a este handler, para o log em banco
+enxergar a exceção.
+
+---
+
+## 7. Domain
+
+Regras que guiam esta camada:
+
+- Sem nenhuma referência externa. Nada de atributo do EF (`[Key]`, `[MaxLength]`) — isso vai nas
+  `Configurations`.
+- `set` privado: a entidade só muda por método, e o método garante a regra.
+- Construtor sem parâmetro `private` (o EF precisa dele); quem cria usa o construtor público ou um
+  método de fábrica.
+- Coleções expostas como `IReadOnlyCollection`, com uma `List` privada por trás.
+
+`Common` e as exceções já existem ([seção 6](#6-usuário-atual-filtro-global-e-erros)), e `ApiLog` vem
+com o log em banco ([seção 11](#11-log-de-requisições-em-banco)).
 
 ### Enums
 
@@ -333,14 +1258,6 @@ public static class SetTypeExtensions
     public static bool CountsAsVolume(this SetType type) =>
         type is SetType.Working or SetType.Drop;
 }
-```
-
-### Exceções de domínio
-
-```csharp
-public class DomainException(string message) : Exception(message);        // vira 400
-public sealed class NotFoundException(string message) : DomainException(message);  // vira 404
-public sealed class ConflictException(string message) : DomainException(message);  // vira 409
 ```
 
 ### Entidades
@@ -566,82 +1483,11 @@ public sealed class SessionSet : EntityBase, IUserOwned
 }
 ```
 
-**ApiLog** — registro técnico de uma requisição. Não implementa `IUserOwned` e não tem filtro global
-nem FK para o usuário: o log sobrevive ao usuário e pode ser anônimo. O uso está na
-[seção 8](#8-log-de-requisições-em-banco).
-
-```csharp
-public sealed class ApiLog : EntityBase
-{
-    public const int MaxTraceIdLength = 128;
-    public const int MaxMethodLength = 32;
-    public const int MaxUrlPartLength = 2048;
-
-    public string TraceId { get; private set; } = null!;
-    public DateTimeOffset OccurredAt { get; private set; }
-    public string Method { get; private set; } = null!;
-    public string Path { get; private set; } = null!;
-    public string? QueryString { get; private set; }
-    public int StatusCode { get; private set; }
-    public long ElapsedMs { get; private set; }
-    public Guid? UserId { get; private set; }
-    public string? RequestBody { get; private set; }
-    public string? ResponseBody { get; private set; }
-    public string? ExceptionMessage { get; private set; }
-    public string? StackTrace { get; private set; }
-    public bool IsError { get; private set; }
-
-    private ApiLog() { }
-
-    public static ApiLog Create(
-        string traceId, DateTimeOffset occurredAt, string method, string path, string? queryString,
-        int statusCode, long elapsedMs, Guid? userId, string? requestBody, string? responseBody,
-        Exception? exception)
-    {
-        return new ApiLog
-        {
-            // URL vem de fora, com qualquer tamanho. Sem o corte, um robô com URL enorme derrubaria
-            // o lote inteiro no SaveChanges, junto com os registros bons.
-            TraceId = Cut(traceId, MaxTraceIdLength),
-            Method = Cut(method, MaxMethodLength),
-            Path = Cut(path, MaxUrlPartLength),
-            QueryString = queryString is null ? null : Cut(queryString, MaxUrlPartLength),
-            OccurredAt = occurredAt,
-            StatusCode = statusCode,
-            ElapsedMs = elapsedMs,
-            UserId = userId,
-            RequestBody = requestBody,
-            ResponseBody = responseBody,
-            ExceptionMessage = exception?.Message,
-            StackTrace = exception?.StackTrace,
-            IsError = exception is not null || statusCode >= 400
-        };
-    }
-
-    private static string Cut(string value, int maxLength) =>
-        value.Length <= maxLength ? value : value[..maxLength];
-}
-```
-
 ---
 
-## 4. Application
+## 8. Application
 
-### Abstrações
-
-```csharp
-namespace ProjetoAcademiaAPI.Application.Abstractions;
-
-public interface ICurrentUser
-{
-    Guid UserId { get; }
-}
-
-public interface IUnitOfWork
-{
-    Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
-}
-```
+`ICurrentUser` e `IUnitOfWork` já existem ([seção 6](#6-usuário-atual-filtro-global-e-erros)).
 
 ### Repositórios
 
@@ -683,7 +1529,7 @@ public sealed record ExerciseBest(long ExerciseId, decimal WeightKg, int Reps);
 Os outros (`IUserProfileRepository`, `IWeightEntryRepository`, `ICardioSessionRepository`) seguem o
 mesmo molde. `Add` é síncrono de propósito: ele só marca a entidade no `DbContext`; quem vai ao
 banco é o `IUnitOfWork.SaveChangesAsync`. `IApiLogRepository` está na
-[seção 8](#8-log-de-requisições-em-banco).
+[seção 11](#11-log-de-requisições-em-banco).
 
 ### Paginação
 
@@ -737,7 +1583,7 @@ public sealed record PagedResponse<T>(IReadOnlyList<T> Items, int Page, int Page
 ```
 
 A paginação vai no corpo, sem header `X-Pagination` e sem pacote `X.PagedList`, que é o contrato do
-planejamento. A extensão que executa a consulta fica na [seção 5](#5-infra).
+planejamento. A extensão que executa a consulta fica na [seção 9](#9-infra).
 
 > **Risco a lembrar no front:** com o máximo de 100 por página, montar o cache offline do catálogo de
 > exercícios exige buscar várias páginas, seguindo `hasNextPage`.
@@ -861,7 +1707,7 @@ errado: o mapeamento é código que você lê.
 
 O mapeamento roda em memória, depois da consulta. O EF não traduz uma extensão dessas para SQL, então
 consulta que precisa projetar colunas usa `Select` no repositório, como a lista de logs da
-[seção 8](#8-log-de-requisições-em-banco).
+[seção 11](#11-log-de-requisições-em-banco).
 
 Mapeie só **entidade → response**. O caminho contrário (request → entidade) fica no caso de uso, pelo
 construtor e pelos métodos da entidade, para os `set` privados e as regras continuarem valendo. Um
@@ -985,7 +1831,8 @@ public sealed class RegisterWorkoutSessionUseCase(/* repositórios, uow, current
 > O `GetByClientIdAsync` precisa trazer as séries, porque `ToResponse()` lê `session.Sets`.
 
 > `ConflictException` aqui, e não `DbUpdateException`, porque a `Application` não enxerga EF Core. Quem
-> faz a tradução é o `SaveChangesAsync` do `AppDbContext`, na [seção 5](#5-infra).
+> faz a tradução é o `SaveChangesAsync` do `AppDbContext`, na
+> [seção 6](#6-usuário-atual-filtro-global-e-erros).
 
 > **`PlannedSetId` não é validado.** Ele não tem FK: remontar a ficha apaga `PlannedSet`, e uma sessão
 > feita offline pode chegar depois disso com um id que já não existe. Recusar o envio perderia o
@@ -1023,7 +1870,7 @@ public static class PersonalRecordCalculator
 }
 ```
 
-> Esta versão considera também as séries anteriores **da mesma sessão** (ver [ponto 12.1](#121-pr-dentro-da-mesma-sessão)).
+> Esta versão considera também as séries anteriores **da mesma sessão** (ver [ponto 14.1](#141-pr-dentro-da-mesma-sessão)).
 > Ela poderia morar no `Domain` (é regra pura); na `Application` fica perto do caso de uso. Escolha
 > sua.
 
@@ -1053,78 +1900,42 @@ public static class DependencyInjection
 `IServiceCollection` chega pelo pacote `FluentValidation.DependencyInjectionExtensions`, que a
 `Application` já referencia. Não precisa de pacote de DI separado.
 
----
-
-## 5. Infra
-
-### AppDbContext
-
-Herdando de `IdentityDbContext` com `Guid` como chave, as tabelas do Identity e as suas ficam no
-mesmo contexto (e na mesma migration).
+No `Program.cs`, antes de `AddInfra`. Entra com a primeira feature, que é quem traz o primeiro caso
+de uso:
 
 ```csharp
-public sealed class AppDbContext(DbContextOptions<AppDbContext> options, ICurrentUser currentUser)
-    : IdentityDbContext<IdentityUser<Guid>, IdentityRole<Guid>, Guid>(options), IUnitOfWork
-{
-    public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
-    public DbSet<WeightEntry> WeightEntries => Set<WeightEntry>();
-    public DbSet<Exercise> Exercises => Set<Exercise>();
-    public DbSet<Workout> Workouts => Set<Workout>();
-    public DbSet<WorkoutSession> WorkoutSessions => Set<WorkoutSession>();
-    public DbSet<SessionSet> SessionSets => Set<SessionSet>();
-    public DbSet<CardioSession> CardioSessions => Set<CardioSession>();
-    public DbSet<ApiLog> ApiLogs => Set<ApiLog>();
-
-    // O filtro precisa ler uma propriedade do próprio DbContext: assim o EF reavalia o valor a cada
-    // consulta. Se capturasse o Guid direto, o primeiro usuário ficaria "congelado" no modelo.
-    private Guid CurrentUserId => currentUser.UserId;
-
-    protected override void OnModelCreating(ModelBuilder builder)
-    {
-        base.OnModelCreating(builder);   // obrigatório: configura as tabelas do Identity
-
-        builder.ApplyConfigurationsFromAssembly(typeof(AppDbContext).Assembly);
-
-        // Filtro por usuário em toda entidade IUserOwned
-        foreach (var entityType in builder.Model.GetEntityTypes()
-                     .Where(t => typeof(IUserOwned).IsAssignableFrom(t.ClrType)))
-        {
-            GetType()
-                .GetMethod(nameof(ApplyUserFilter), BindingFlags.NonPublic | BindingFlags.Instance)!
-                .MakeGenericMethod(entityType.ClrType)
-                .Invoke(this, [builder]);
-        }
-
-        // Exercise: os do usuário + os globais
-        builder.Entity<Exercise>()
-            .HasQueryFilter(e => e.UserId == CurrentUserId || e.UserId == null);
-    }
-
-    private void ApplyUserFilter<T>(ModelBuilder builder) where T : class, IUserOwned =>
-        builder.Entity<T>().HasQueryFilter(e => e.UserId == CurrentUserId);
-
-    // A Application não enxerga EF Core, então a violação de índice único sai daqui como uma
-    // exceção de domínio. 2601 e 2627 são os códigos do SQL Server para chave duplicada.
-    // É este overload que o SaveChangesAsync(CancellationToken) chama por dentro.
-    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601 or 2627 })
-        {
-            throw new ConflictException("Registro duplicado.");
-        }
-    }
-}
+builder.Services.AddApplication();
 ```
 
-> Se a reflexão incomodar, a alternativa é escrever um `HasQueryFilter` por entidade — são sete
-> linhas, e fica explícito.
+---
 
-`ApiLog` não implementa `IUserOwned`, então fica fora do filtro. É isso que permite ao worker do log
-gravar num escopo sem usuário.
+## 9. Infra
+
+O `AppDbContext` e o `AddInfra` nascem na [seção 5](#5-identity-e-banco), e o filtro por usuário entra
+na [seção 6](#6-usuário-atual-filtro-global-e-erros). Aqui fica o que cada feature acrescenta.
+
+### O que cada feature acrescenta ao AppDbContext
+
+Um `DbSet` por tabela que a feature consulta:
+
+```csharp
+public DbSet<UserProfile> UserProfiles => Set<UserProfile>();
+public DbSet<WeightEntry> WeightEntries => Set<WeightEntry>();
+public DbSet<Exercise> Exercises => Set<Exercise>();
+public DbSet<Workout> Workouts => Set<Workout>();
+public DbSet<WorkoutSession> WorkoutSessions => Set<WorkoutSession>();
+public DbSet<SessionSet> SessionSets => Set<SessionSet>();
+public DbSet<CardioSession> CardioSessions => Set<CardioSession>();
+```
+
+`Exercise` não implementa `IUserOwned`, então o filtro dele é escrito à parte, no fim de
+`OnModelCreating`:
+
+```csharp
+// Exercise: os do usuário + os globais
+builder.Entity<Exercise>()
+    .HasQueryFilter(e => e.UserId == CurrentUserId || e.UserId == null);
+```
 
 ### Uma Configuration
 
@@ -1162,7 +1973,7 @@ Outras configurações que valem lembrar:
 | `WorkoutSession` / `CardioSession` | `HasIndex(s => new { s.UserId, s.ClientId }).IsUnique()` — é o que garante a idempotência |
 | `Exercise` | `Name` com `.UseCollation("Latin1_General_CI_AI")`, para `search=biceps` achar `Bíceps` |
 | `SessionSet` | `WeightKg` com `HasPrecision(6, 2)`; índice em `(UserId, ExerciseId)` para o histórico e o PR; `PlannedSetId` como coluna simples, sem `HasOne` |
-| `ApiLog` | tabela `api_logs`, índice em `OccurredAt`, sem FK; detalhes na [seção 8](#8-log-de-requisições-em-banco) |
+| `ApiLog` | tabela `api_logs`, índice em `OccurredAt`, sem FK; detalhes na [seção 11](#11-log-de-requisições-em-banco) |
 | enums | `HasConversion<string>()` com `HasMaxLength` |
 | FKs para `Exercise` | `DeleteBehavior.Restrict` — exercício nunca é apagado, só arquivado |
 
@@ -1288,62 +2099,19 @@ builder.HasData(GlobalExercises.Data);
 Objetos anônimos evitam abrir um construtor público só para o seed. Cada mudança na lista gera uma
 migration.
 
-### DependencyInjection.cs da Infra
+### Registro dos repositórios
+
+Um por linha no `AddInfra`, conforme cada feature entra:
 
 ```csharp
-public static class DependencyInjection
-{
-    public static IServiceCollection AddInfra(this IServiceCollection services, IConfiguration configuration)
-    {
-        services.AddDbContext<AppDbContext>(options => options
-            .UseSqlServer(
-                configuration.GetConnectionString("Default"),
-                sql => sql.EnableRetryOnFailure(
-                    maxRetryCount: 10,
-                    maxRetryDelay: TimeSpan.FromSeconds(15),
-                    errorNumbersToAdd: null))
-            .UseSnakeCaseNamingConvention());
-
-        services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<AppDbContext>());
-
-        services.AddScoped<IWorkoutRepository, WorkoutRepository>();
-        services.AddScoped<IExerciseRepository, ExerciseRepository>();
-        services.AddScoped<IApiLogRepository, ApiLogRepository>();
-        // ...
-
-        return services;
-    }
-}
+services.AddScoped<IWorkoutRepository, WorkoutRepository>();
+services.AddScoped<IExerciseRepository, ExerciseRepository>();
+// ...
 ```
-
-`IUnitOfWork` aponta para a **mesma instância** de `AppDbContext` do escopo — por isso a fábrica, e
-não `AddScoped<IUnitOfWork, AppDbContext>()` (que criaria um segundo contexto).
-
-O motivo do `EnableRetryOnFailure` está na [seção 7](#ef-core-e-azure-sql).
 
 ---
 
-## 6. Api
-
-### CurrentUser
-
-```csharp
-public sealed class CurrentUser(IHttpContextAccessor accessor) : ICurrentUser
-{
-    public Guid UserId
-    {
-        get
-        {
-            var value = accessor.HttpContext?.User.FindFirstValue(ClaimTypes.NameIdentifier)
-                ?? throw new UnauthorizedAccessException("Usuário não autenticado.");
-            return Guid.Parse(value);
-        }
-    }
-}
-```
-
-O valor só é lido quando uma consulta usa o filtro. Nos endpoints do Identity (login, registro), que
-não tocam nas suas entidades, ele nunca é chamado.
+## 10. Api
 
 ### Controller
 
@@ -1392,667 +2160,15 @@ public async Task<ActionResult<PagedResponse<ExerciseResponse>>> List(
     await useCase.ExecuteAsync(search, muscleGroup, paging, ct);
 ```
 
-### GlobalExceptionHandler
-
-Faz o papel que o `ErrorHandlingMiddleware` faz nos projetos de exemplo, usando o `IExceptionHandler`
-do próprio ASP.NET.
-
-```csharp
-internal sealed class GlobalExceptionHandler(
-    IProblemDetailsService problemDetailsService,
-    ILogger<GlobalExceptionHandler> logger) : IExceptionHandler
-{
-    public async ValueTask<bool> TryHandleAsync(HttpContext context, Exception exception, CancellationToken ct)
-    {
-        // Cliente desistiu (o app perdeu sinal, por exemplo). Não é falha do servidor: sem log de
-        // erro, sem corpo, e nada para o log em banco registrar como exceção. O RequestAborted separa
-        // isso de um cancelamento interno, que é erro de verdade e precisa continuar virando 500.
-        if (exception is OperationCanceledException && context.RequestAborted.IsCancellationRequested)
-        {
-            context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
-            return true;
-        }
-
-        // O RequestLoggingMiddleware fica por fora deste handler e lê a exceção daqui.
-        context.SetLoggedException(exception);
-
-        ProblemDetails problem = exception switch
-        {
-            ValidationException ex => new ValidationProblemDetails(
-                ex.Errors
-                  .GroupBy(e => e.PropertyName)
-                  .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()))
-            {
-                Status = StatusCodes.Status400BadRequest,
-                Title = "Dados inválidos."
-            },
-            UnauthorizedAccessException => new() { Status = StatusCodes.Status401Unauthorized, Title = "Não autenticado." },
-            NotFoundException ex => new() { Status = StatusCodes.Status404NotFound, Title = "Não encontrado.", Detail = ex.Message },
-            ConflictException ex => new() { Status = StatusCodes.Status409Conflict, Title = "Conflito.", Detail = ex.Message },
-            DomainException ex   => new() { Status = StatusCodes.Status400BadRequest, Title = "Regra violada.", Detail = ex.Message },
-            _                    => new() { Status = StatusCodes.Status500InternalServerError, Title = "Erro inesperado." }
-        };
-
-        if (problem.Status == StatusCodes.Status500InternalServerError)
-            logger.LogError(exception, "Erro não tratado");
-
-        context.Response.StatusCode = problem.Status!.Value;
-
-        return await problemDetailsService.TryWriteAsync(new ProblemDetailsContext
-        {
-            HttpContext = context,
-            ProblemDetails = problem,
-            Exception = exception
-        });
-    }
-}
-```
-
-Ordem do `switch` importa: `NotFoundException` e `ConflictException` herdam de `DomainException`,
-então vêm antes dela.
-
-- **`UnauthorizedAccessException`:** é o que o `CurrentUser` lança sem usuário autenticado. Sem esse
-  caso viraria 500.
-- **`DbUpdateException`:** não aparece aqui. Violação de índice único chega como `ConflictException`,
-  e o envio simultâneo do mesmo `ClientId` nem sobe até o handler: o caso de uso trata e devolve a
-  sessão já gravada.
-- **`traceId`:** entra uma vez só, em `CustomizeProblemDetails`
-  ([seção 7](#7-configuração-aspnet)). Assim vale também para a 429 do rate limiter e para os erros
-  gerados pelo `[ApiController]`, e é o mesmo valor gravado em `api_logs`, o que liga o erro que o
-  app recebeu ao registro do log.
-
-### Program.cs
-
-As configurações saíram para `AddApiConfiguration` ([seção 7](#7-configuração-aspnet)). No
-`Program.cs` fica o que importa ler de uma vez: a ordem do pipeline.
-
-```csharp
-var builder = WebApplication.CreateBuilder(args);
-
-// O código continua usando ILogger. O Serilog só assume a saída, lendo a seção "Serilog".
-builder.Services.AddSerilog((services, cfg) => cfg
-    .ReadFrom.Configuration(builder.Configuration)
-    .ReadFrom.Services(services));
-
-// Camadas
-builder.Services.AddApplication();
-builder.Services.AddInfra(builder.Configuration);
-
-// Assuntos do host: Options, JSON, erros, OpenAPI, Identity, CORS, rate limit, log em banco
-builder.Services.AddApiConfiguration(builder.Configuration);
-
-var app = builder.Build();
-
-// 1. Antes de tudo. Atrás do proxy do App Service, a requisição chega como http e com o IP do
-//    proxy. Redirecionamento, rate limit por IP e log dependem do valor real.
-app.UseForwardedHeaders();
-
-// 2. Por fora de quase tudo, para medir a requisição inteira e registrar o status final.
-app.UseSerilogRequestLogging();
-
-// 3. Por fora do exception handler, para enxergar a resposta de erro já formatada. Por dentro,
-//    a exceção passaria direto e o middleware não saberia o status.
-app.UseMiddleware<RequestLoggingMiddleware>();
-
-// 4. Pega exceção de qualquer ponto abaixo dele.
-app.UseExceptionHandler();
-
-// 5. Só fora de Development: em casa o celular acessa a API por http, pela rede local.
-if (!app.Environment.IsDevelopment())
-{
-    app.UseHsts();
-    app.UseHttpsRedirection();
-}
-
-// 6. Antes do rate limiter, para a 429 levar os headers de CORS. Sem eles o navegador esconde a
-//    resposta do front web. Também responde o preflight, que não leva token.
-app.UseCors(ApiConfigurationExtensions.CorsPolicy);
-
-// 7. Antes da autenticação, para barrar cedo, sem gastar trabalho com quem já passou do limite.
-app.UseRateLimiter();
-
-// 8. Quem é o usuário; depois, o que ele pode fazer.
-app.UseAuthentication();
-app.UseAuthorization();
-
-// 9. Endpoints
-if (app.Environment.IsDevelopment())
-{
-    app.MapOpenApi();
-    app.MapScalarApiReference();
-}
-
-app.MapHealthChecks("/health").AllowAnonymous();
-
-app.MapGroup("/api/auth")
-    .RequireRateLimiting(ApiConfigurationExtensions.AuthRateLimitPolicy)
-    .MapIdentityApi<IdentityUser<Guid>>();
-
-app.MapControllers().RequireAuthorization();
-
-app.Run();
-
-public partial class Program;   // para o WebApplicationFactory dos testes de integração enxergar
-```
-
-O `WebApplication` coloca um `UseRouting` implícito no começo do pipeline. É por isso que
-`UseCors`, `UseRateLimiter` e `UseAuthorization` enxergam a política de cada endpoint sem `UseRouting`
-explícito.
-
-### Segredos e migrations
-
-```bash
-# dentro de src/ProjetoAcademiaAPI.Api
-dotnet user-secrets init
-dotnet user-secrets set "ConnectionStrings:Default" "Server=localhost;Database=ProjetoAcademia;..."
-```
-
-```bash
-# na raiz de ProjetoAcademiaAPI
-dotnet ef migrations add Initial -p src/ProjetoAcademiaAPI.Infra -s src/ProjetoAcademiaAPI.Api -o Persistence/Migrations
-dotnet ef database update      -p src/ProjetoAcademiaAPI.Infra -s src/ProjetoAcademiaAPI.Api
-```
-
-`database update` é só para o banco local. Em produção, ver a [seção 10](#10-deploy).
-
 ---
 
-## 7. Configuração ASP.NET
-
-Tudo que é assunto do host mora em `Configuration/ApiConfigurationExtensions.cs`. O método público
-chama um método privado por tema, e cada um aparece abaixo com o seu motivo.
-
-```csharp
-namespace ProjetoAcademiaAPI.Api.Configuration;
-
-public static class ApiConfigurationExtensions
-{
-    public const string CorsPolicy = "AllowFrontend";
-    public const string AuthRateLimitPolicy = "auth";
-
-    public static IServiceCollection AddApiConfiguration(this IServiceCollection services, IConfiguration configuration)
-    {
-        services.AddValidatedOptions<ApiLoggingOptions>(ApiLoggingOptions.SectionName);
-        services.AddValidatedOptions<AppCorsOptions>(AppCorsOptions.SectionName);
-        services.AddValidatedOptions<AuthRateLimitOptions>(AuthRateLimitOptions.SectionName);
-
-        services.AddHttpContextAccessor();
-        services.AddScoped<ICurrentUser, CurrentUser>();
-        services.AddHealthChecks();
-
-        services.AddApiWeb();
-        services.AddApiIdentity(configuration);
-        services.AddApiCors(configuration);
-        services.AddApiForwardedHeaders();
-        services.AddApiRateLimiter();
-        services.AddApiRequestLogging();
-
-        return services;
-    }
-
-    // Os métodos privados estão nas subseções abaixo.
-}
-```
-
-### Options tipadas
-
-Falha cedo: configuração inválida derruba a API **na subida**, com uma mensagem clara, e não na
-primeira requisição que usar o valor.
-
-```csharp
-private static void AddValidatedOptions<T>(this IServiceCollection services, string section) where T : class =>
-    services.AddOptions<T>()
-        .BindConfiguration(section)
-        .ValidateDataAnnotations()
-        .ValidateOnStart();
-```
-
-```csharp
-// "Cors" e não "CorsOptions": esse nome já existe no ASP.NET.
-public sealed class AppCorsOptions
-{
-    public const string SectionName = "Cors";
-
-    public string[] AllowedOrigins { get; init; } = [];
-}
-
-public sealed class AuthRateLimitOptions
-{
-    public const string SectionName = "RateLimiting:Auth";
-
-    [Range(1, 10_000)]
-    public int PermitLimit { get; init; } = 10;
-
-    [Range(1, 3_600)]
-    public int WindowSeconds { get; init; } = 60;
-}
-
-public sealed class ApiLoggingOptions
-{
-    public const string SectionName = "ApiLogging";
-
-    [Range(1, 3_650)]
-    public int RetentionDays { get; init; } = 30;
-
-    [Range(1, 1_000_000)]
-    public int MaxBodyLength { get; init; } = 4_000;
-
-    public string[] IgnoredPaths { get; init; } = [];
-
-    // Lista vazia gravaria senha e token: melhor a API não subir.
-    [MinLength(1)]
-    public string[] BodyExcludedPaths { get; init; } = [];
-}
-```
-
-> `RateLimiting:Auth` é ligada direto à classe porque `ValidateDataAnnotations` não entra em objeto
-> aninhado. Com uma classe `RateLimiting` contendo `Auth`, o `[Range]` seria ignorado sem aviso.
-
-### JSON, erros e OpenAPI
-
-```csharp
-private static void AddApiWeb(this IServiceCollection services)
-{
-    // Os dois registros são necessários: AddJsonOptions vale para os controllers, e
-    // ConfigureHttpJsonOptions vale para o MapIdentityApi e é o que o OpenAPI lê para descrever
-    // os schemas. Só com o primeiro, a API responde "Working" e a documentação diz número.
-    services.AddControllers()
-        .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
-
-    services.ConfigureHttpJsonOptions(options =>
-        options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
-
-    services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
-        context.ProblemDetails.Extensions["traceId"] = context.HttpContext.GetTraceId());
-
-    services.AddExceptionHandler<GlobalExceptionHandler>();
-
-    services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
-}
-```
-
-Sem o transformer, o Scalar não sabe que a API usa bearer e não oferece onde colar o token. O nome
-do esquema no documento é só um rótulo, independente do esquema interno do Identity. Não declare
-`BearerFormat = "JWT"`: o token do Identity é opaco, não é JWT.
-
-```csharp
-internal sealed class BearerSecuritySchemeTransformer : IOpenApiDocumentTransformer
-{
-    private const string SchemeName = "Bearer";
-
-    public Task TransformAsync(OpenApiDocument document, OpenApiDocumentTransformerContext context, CancellationToken ct)
-    {
-        document.Components ??= new OpenApiComponents();
-        document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
-        document.Components.SecuritySchemes[SchemeName] = new OpenApiSecurityScheme
-        {
-            Type = SecuritySchemeType.Http,
-            Scheme = "bearer"
-        };
-
-        foreach (var operation in document.Paths.Values.SelectMany(path => path.Operations!.Values))
-        {
-            operation.Security ??= [];
-            operation.Security.Add(new OpenApiSecurityRequirement
-            {
-                [new OpenApiSecuritySchemeReference(SchemeName, document)] = []
-            });
-        }
-
-        return Task.CompletedTask;
-    }
-}
-```
-
-Para os comentários `///` dos controllers irem para o OpenAPI, no `ProjetoAcademiaAPI.Api.csproj`:
-
-```xml
-<PropertyGroup>
-  <GenerateDocumentationFile>true</GenerateDocumentationFile>
-  <NoWarn>$(NoWarn);CS1591</NoWarn>   <!-- sem isso, todo membro público sem /// gera aviso -->
-</PropertyGroup>
-```
-
-OpenAPI e Scalar só existem em Development: em produção, a API não publica o próprio mapa.
-
-### CORS
-
-```csharp
-private static void AddApiCors(this IServiceCollection services, IConfiguration configuration)
-{
-    var origins = configuration.GetSection(AppCorsOptions.SectionName).Get<AppCorsOptions>()?.AllowedOrigins ?? [];
-
-    services.AddCors(options => options.AddPolicy(CorsPolicy, policy => policy
-        .WithOrigins(origins)
-        .AllowAnyHeader()
-        .AllowAnyMethod()));
-}
-```
-
-**CORS é regra de navegador.** Quem bloqueia é o navegador, ao ler a resposta. O APK não passa por
-ele, então essa política não afeta o app, e também não protege a API: `curl` ou um app qualquer
-chama igual. Só serve para o Expo Web e para um eventual cliente web.
-
-- **Sem `AllowCredentials`:** isso existe para cookie. Aqui a auth é bearer, no header
-  `Authorization`.
-- **Sem `WithExposedHeaders`:** a paginação vai no corpo, não em header. O ControleBacklogs precisa
-  dele por causa do `X-Pagination`.
-- **Origens:** vazia na base, `http://localhost:8081` (Expo Web) em Development. Em produção, só se
-  existir cliente web, por `Cors__AllowedOrigins__0`.
-
-### ForwardedHeaders
-
-```csharp
-private static void AddApiForwardedHeaders(this IServiceCollection services) =>
-    services.Configure<ForwardedHeadersOptions>(options =>
-    {
-        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-
-        // Por padrão só proxies em loopback são confiáveis, e o proxy do App Service não é um deles.
-        options.KnownIPNetworks.Clear();
-        options.KnownProxies.Clear();
-    });
-```
-
-**Risco:** com as listas limpas, a API confia em qualquer proxy. Se alguém alcançar a API sem passar
-pelo App Service, pode forjar o `X-Forwarded-For` e fugir do rate limit por IP. Hoje o App Service é a
-única entrada, então o risco é aceitável. Se a hospedagem mudar, reveja.
-
-### Rate limit
-
-```csharp
-private static void AddApiRateLimiter(this IServiceCollection services) =>
-    services.AddRateLimiter(options =>
-    {
-        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-
-        // Uma janela por IP. Só funciona com o UseForwardedHeaders antes: sem ele, todo mundo
-        // teria o IP do proxy e dividiria o mesmo limite.
-        options.AddPolicy(AuthRateLimitPolicy, context =>
-        {
-            var limit = context.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value;
-
-            return RateLimitPartition.GetFixedWindowLimiter(
-                partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-                factory: _ => new FixedWindowRateLimiterOptions
-                {
-                    PermitLimit = limit.PermitLimit,
-                    Window = TimeSpan.FromSeconds(limit.WindowSeconds),
-                    QueueLimit = 0
-                });
-        });
-
-        options.OnRejected = async (context, ct) =>
-        {
-            var http = context.HttpContext;
-
-            if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-                http.Response.Headers.RetryAfter = ((int)retryAfter.TotalSeconds).ToString();
-
-            var problemDetails = http.RequestServices.GetRequiredService<IProblemDetailsService>();
-            await problemDetails.TryWriteAsync(new ProblemDetailsContext
-            {
-                HttpContext = http,
-                ProblemDetails = new()
-                {
-                    Status = StatusCodes.Status429TooManyRequests,
-                    Title = "Muitas tentativas.",
-                    Detail = "Tente novamente em alguns instantes."
-                }
-            });
-        };
-    });
-```
-
-A política vale para o grupo `/api/auth` inteiro, inclusive `/refresh`. O limite de 10 por minuto por
-IP atende o app com folga: cada aparelho faz um refresh por hora, no máximo.
-
-### EF Core e Azure SQL
-
-O código está em [`DependencyInjection.cs` da Infra](#dependencyinjectioncs-da-infra). Os motivos:
-
-- **`EnableRetryOnFailure(10, 15 s, null)`:** o Azure SQL com auto-pause desliga quando fica ocioso e
-  leva de 30 a 60 s para acordar. Enquanto acorda, toda conexão falha. O retry espera, em vez de
-  devolver 500 no primeiro acesso do dia.
-- **Nada de acesso ao banco na subida:** sem `Migrate()` e sem seed no `Program.cs`. O ControleBacklogs
-  tirou o seed do start por afetar a inicialização, e o mesmo vale aqui.
-- **`IUnitOfWork` sem transação manual:** com o retry ligado, um `BeginTransaction` solto quebra. Um
-  `SaveChanges` já é transacional e o retry sabe repeti-lo. Se um dia precisar de transação explícita,
-  ela vai dentro de `CreateExecutionStrategy().ExecuteAsync(...)`.
-
-### Autorização
-
-`app.MapControllers().RequireAuthorization()` exige autenticação em todos os controllers, sem precisar
-lembrar de `[Authorize]` em cada um. A exceção se declara com `[AllowAnonymous]`.
-
-**Não use `FallbackPolicy`.** Ela pegaria todo endpoint sem política, inclusive `/login` e `/register`
-do `MapIdentityApi`, que não declaram `AllowAnonymous`, e ninguém conseguiria entrar. Por isso a regra
-fica só nos controllers.
-
-### Identity
-
-```csharp
-private static void AddApiIdentity(this IServiceCollection services, IConfiguration configuration)
-{
-    services
-        .AddIdentityApiEndpoints<IdentityUser<Guid>>(options =>
-        {
-            // Mínimo de 8, sem exigir maiúscula, número nem símbolo.
-            options.Password.RequiredLength = 8;
-            options.Password.RequireDigit = false;
-            options.Password.RequireLowercase = false;
-            options.Password.RequireUppercase = false;
-            options.Password.RequireNonAlphanumeric = false;
-
-            options.User.RequireUniqueEmail = true;
-        })
-        .AddRoles<IdentityRole<Guid>>()   // antes do AddEntityFrameworkStores
-        .AddEntityFrameworkStores<AppDbContext>();
-
-    services.Configure<BearerTokenOptions>(IdentityConstants.BearerScheme, options =>
-    {
-        options.BearerTokenExpiration = TimeSpan.FromMinutes(configuration.GetValue("Auth:BearerTokenMinutes", 60));
-        options.RefreshTokenExpiration = TimeSpan.FromDays(configuration.GetValue("Auth:RefreshTokenDays", 30));
-    });
-
-    services.AddAuthorizationBuilder()
-        .AddPolicy(AuthorizationPolicies.AdminOnly, policy => policy.RequireRole("Admin"));
-}
-```
-
-```csharp
-public static class AuthorizationPolicies
-{
-    public const string AdminOnly = "AdminOnly";
-}
-```
-
-**Refresh expirado sem internet não perde a sessão local.** O treino em andamento e as sessões
-pendentes estão no SQLite e não dependem do token. Quando a conexão voltar, o app pede login e envia o
-que ficou pendente. Por isso 30 dias, e não os 14 do padrão: quem passa duas semanas sem abrir o app
-não precisa logar de novo.
-
-### Perfil Admin
-
-`AddRoles` já aparece acima. Sem ele, o Identity não carrega as roles do usuário e a claim não entra
-no token, ou seja, `RequireRole("Admin")` nunca passaria.
-
-A role nasce por `HasData`. `Id` e `ConcurrencyStamp` fixos são obrigatórios: sem eles, cada migration
-geraria valores novos e tentaria alterar a linha. Gere os seus GUIDs e deixe-os fixos no código.
-
-```csharp
-// Persistence/Configurations/IdentityRoleConfiguration.cs
-public sealed class IdentityRoleConfiguration : IEntityTypeConfiguration<IdentityRole<Guid>>
-{
-    public void Configure(EntityTypeBuilder<IdentityRole<Guid>> builder) =>
-        builder.HasData(new IdentityRole<Guid>
-        {
-            Id = new Guid("1f0c3a7e-6f41-4d7a-9c39-0a7e2c5d8b11"),
-            Name = "Admin",
-            NormalizedName = "ADMIN",
-            ConcurrencyStamp = "7d9b1c52-3e0a-4b68-8f21-5c6a4e9d0f37"
-        });
-}
-```
-
-O vínculo com o usuário é manual, por SQL, sem seed na subida. Rode uma vez, depois de se registrar
-no app:
-
-```sql
--- Com snake_case, as tabelas do Identity viram asp_net_users, asp_net_user_roles.
--- Confira os nomes na migration gerada antes de rodar.
-INSERT INTO asp_net_user_roles (user_id, role_id)
-SELECT u.id, '1f0c3a7e-6f41-4d7a-9c39-0a7e2c5d8b11'
-FROM asp_net_users u
-WHERE u.normalized_email = 'SEU@EMAIL.COM';
-```
-
-A role muda no **próximo refresh do token**: é nele que o Identity remonta as claims a partir do
-banco. Até lá, o token atual continua sem a claim, então faça login de novo ou espere o refresh.
-
-### Health check
-
-`AddHealthChecks()` sem nenhuma checagem de banco, de propósito: `/health` serve para o App Service
-saber que o processo está vivo. Se fosse ao banco, cada verificação acordaria o Azure SQL pausado, que
-nunca dormiria. `AllowAnonymous` deixa a rota clara, e `IgnoredPaths` tira a rota do log em banco.
-
-### HTTPS e acesso pelo celular
-
-`UseHsts` e `UseHttpsRedirection` só rodam fora de Development porque o celular acessa a API local por
-http, pela rede. Em produção, ative também o **HTTPS Only** do App Service.
-
-O perfil `http` do `launchSettings.json` escuta só em `http://localhost:5290`, e o celular não alcança
-`localhost` da sua máquina. Para testar no aparelho, suba escutando em todas as interfaces e aponte
-o app para o IP do computador (o firewall do Windows precisa liberar a porta):
-
-```bash
-dotnet run --project src/ProjetoAcademiaAPI.Api --urls http://0.0.0.0:5290
-```
-
-### Serilog
-
-`AddSerilog` lê tudo da seção `Serilog`, e `UseSerilogRequestLogging` troca as várias linhas de log
-por requisição do ASP.NET por uma só, com método, rota, status e tempo. O código não muda: continua
-injetando `ILogger<T>`.
-
-A seção `Logging` do `appsettings.json` deixa de ter efeito com o Serilog no lugar. Pode apagar.
-
-Console em todos os ambientes (é o que o App Service captura), JSON em produção e arquivo só em
-Development. A pasta `Logs/` já está no `.gitignore` do repo da API.
-
-**Serilog e a tabela `api_logs` são mecanismos separados.** O Serilog é o log operacional, em texto
-corrido. A tabela é o diagnóstico consultável pela API ([seção 8](#8-log-de-requisições-em-banco)).
-
-### appsettings
-
-A connection string não aparece em nenhum dos três: ela é segredo.
-
-`appsettings.json`:
-
-```json
-{
-  "AllowedHosts": "*",
-  "Serilog": {
-    "MinimumLevel": {
-      "Default": "Information",
-      "Override": {
-        "Microsoft.AspNetCore": "Warning",
-        "Microsoft.EntityFrameworkCore": "Warning"
-      }
-    },
-    "WriteTo": [
-      { "Name": "Console" }
-    ],
-    "Enrich": [ "FromLogContext" ]
-  },
-  "Cors": {
-    "AllowedOrigins": []
-  },
-  "RateLimiting": {
-    "Auth": {
-      "PermitLimit": 10,
-      "WindowSeconds": 60
-    }
-  },
-  "Auth": {
-    "BearerTokenMinutes": 60,
-    "RefreshTokenDays": 30
-  },
-  "ApiLogging": {
-    "RetentionDays": 30,
-    "MaxBodyLength": 4000,
-    "IgnoredPaths": [ "/health", "/openapi", "/scalar" ],
-    "BodyExcludedPaths": [ "/api/auth" ]
-  }
-}
-```
-
-`appsettings.Development.json`:
-
-```json
-{
-  "Serilog": {
-    "WriteTo": [
-      { "Name": "Console" },
-      {
-        "Name": "File",
-        "Args": {
-          "path": "Logs/projeto-academia-.log",
-          "rollingInterval": "Day",
-          "retainedFileCountLimit": 7
-        }
-      }
-    ]
-  },
-  "Cors": {
-    "AllowedOrigins": [ "http://localhost:8081" ]
-  }
-}
-```
-
-`appsettings.Production.json`:
-
-```json
-{
-  "AllowedHosts": "<nome-do-app>.azurewebsites.net",
-  "Serilog": {
-    "WriteTo": [
-      {
-        "Name": "Console",
-        "Args": {
-          "formatter": "Serilog.Formatting.Compact.CompactJsonFormatter, Serilog.Formatting.Compact"
-        }
-      }
-    ]
-  }
-}
-```
-
-> Arrays do `appsettings` se mesclam **por índice**, não por substituição. O `WriteTo[0]` de produção
-> completa o `Console` da base, e é por isso que os três arquivos mantêm o `Console` na posição 0.
-
-`AllowedHosts` restrito faz a API recusar requisição com `Host` desconhecido. Se você apontar um
-domínio próprio, ele entra nesse valor, separado por `;`.
-
-### Variáveis e segredos
-
-| Configuração | Desenvolvimento | Produção (App Service) | Segredo? |
-|---|---|---|---|
-| `ConnectionStrings:Default` | `dotnet user-secrets` | connection string `Default` ou `ConnectionStrings__Default` | sim |
-| `ASPNETCORE_ENVIRONMENT` | `launchSettings.json` | `Production` (padrão) | não |
-| `Cors:AllowedOrigins` | `appsettings.Development.json` | `Cors__AllowedOrigins__0`, só com cliente web | não |
-| `RateLimiting:Auth:*` | `appsettings.json` | `RateLimiting__Auth__PermitLimit`, se precisar ajustar | não |
-| `Auth:*` | `appsettings.json` | `Auth__RefreshTokenDays`, se precisar ajustar | não |
-| `ApiLogging:*` | `appsettings.json` | `ApiLogging__RetentionDays`, se precisar ajustar | não |
-
-Nas variáveis de ambiente, `__` faz o papel do `:`.
-
----
-
-## 8. Log de requisições em banco
+## 11. Log de requisições em banco
 
 Um segundo mecanismo, separado do Serilog: uma tabela `api_logs` que o `Admin` consulta pela API
 para diagnosticar um problema, sem acessar o App Service. Sem tela no app na liberação inicial.
+
+Passo 7 da ordem: entra depois de `WeightEntries`, sem esperar as outras features, porque a
+paginação e o `GlobalExceptionHandler` já existem e há endpoint para testar.
 
 | Toggle | O que grava | Corpo |
 |---|---|---|
@@ -2087,6 +2203,64 @@ Requisição → RequestLoggingMiddleware → Channel limitado → ApiLogWriter 
 
 O modo `DropOldest` decide o que acontece se o banco ficar fora por muito tempo: a fila não cresce
 sem limite e a requisição nunca bloqueia. Quando encher, perde o registro mais antigo.
+
+### Domain
+
+**ApiLog** — registro técnico de uma requisição. Não implementa `IUserOwned` e não tem filtro global
+nem FK para o usuário: o log sobrevive ao usuário e pode ser anônimo.
+
+```csharp
+public sealed class ApiLog : EntityBase
+{
+    public const int MaxTraceIdLength = 128;
+    public const int MaxMethodLength = 32;
+    public const int MaxUrlPartLength = 2048;
+
+    public string TraceId { get; private set; } = null!;
+    public DateTimeOffset OccurredAt { get; private set; }
+    public string Method { get; private set; } = null!;
+    public string Path { get; private set; } = null!;
+    public string? QueryString { get; private set; }
+    public int StatusCode { get; private set; }
+    public long ElapsedMs { get; private set; }
+    public Guid? UserId { get; private set; }
+    public string? RequestBody { get; private set; }
+    public string? ResponseBody { get; private set; }
+    public string? ExceptionMessage { get; private set; }
+    public string? StackTrace { get; private set; }
+    public bool IsError { get; private set; }
+
+    private ApiLog() { }
+
+    public static ApiLog Create(
+        string traceId, DateTimeOffset occurredAt, string method, string path, string? queryString,
+        int statusCode, long elapsedMs, Guid? userId, string? requestBody, string? responseBody,
+        Exception? exception)
+    {
+        return new ApiLog
+        {
+            // URL vem de fora, com qualquer tamanho. Sem o corte, um robô com URL enorme derrubaria
+            // o lote inteiro no SaveChanges, junto com os registros bons.
+            TraceId = Cut(traceId, MaxTraceIdLength),
+            Method = Cut(method, MaxMethodLength),
+            Path = Cut(path, MaxUrlPartLength),
+            QueryString = queryString is null ? null : Cut(queryString, MaxUrlPartLength),
+            OccurredAt = occurredAt,
+            StatusCode = statusCode,
+            ElapsedMs = elapsedMs,
+            UserId = userId,
+            RequestBody = requestBody,
+            ResponseBody = responseBody,
+            ExceptionMessage = exception?.Message,
+            StackTrace = exception?.StackTrace,
+            IsError = exception is not null || statusCode >= 400
+        };
+    }
+
+    private static string Cut(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength];
+}
+```
 
 ### Application
 
@@ -2234,9 +2408,56 @@ public sealed class ApiLogRepository(AppDbContext context) : IApiLogRepository
 }
 ```
 
+`ApiLog` não implementa `IUserOwned`, então fica fora do filtro. É isso que permite ao worker do log
+gravar num escopo sem usuário.
+
+No `AppDbContext` e no `AddInfra`:
+
+```csharp
+public DbSet<ApiLog> ApiLogs => Set<ApiLog>();
+
+services.AddScoped<IApiLogRepository, ApiLogRepository>();
+```
+
+Depois gere a migration da tabela, na raiz de `ProjetoAcademiaAPI`:
+
+```bash
+dotnet ef migrations add AddApiLogs -p src/ProjetoAcademiaAPI.Infra -s src/ProjetoAcademiaAPI.Api
+```
+
 ### Api
 
 Tudo em `Logging/`. Ficam na `Api` porque são assunto do host, e o projeto `Infra` não é Web SDK.
+
+```csharp
+public sealed class ApiLoggingOptions
+{
+    public const string SectionName = "ApiLogging";
+
+    [Range(1, 3_650)]
+    public int RetentionDays { get; init; } = 30;
+
+    [Range(1, 1_000_000)]
+    public int MaxBodyLength { get; init; } = 4_000;
+
+    public string[] IgnoredPaths { get; init; } = [];
+
+    // Lista vazia gravaria senha e token: melhor a API não subir.
+    [MinLength(1)]
+    public string[] BodyExcludedPaths { get; init; } = [];
+}
+```
+
+No `appsettings.json`:
+
+```json
+"ApiLogging": {
+  "RetentionDays": 30,
+  "MaxBodyLength": 4000,
+  "IgnoredPaths": [ "/health", "/openapi", "/scalar" ],
+  "BodyExcludedPaths": [ "/api/auth" ]
+}
+```
 
 ```csharp
 // Singleton: a mesma instância é lida pelo middleware e alterada pelo caso de uso.
@@ -2270,21 +2491,17 @@ internal sealed class ApiLogQueue
 }
 ```
 
+`HttpContextLogExtensions` já existe desde a [seção 4](#4-configuração-base-e-serilog), com o
+`GetTraceId`. Acrescente:
+
 ```csharp
-internal static class HttpContextLogExtensions
-{
-    private const string ExceptionKey = "ApiLog.Exception";
+private const string ExceptionKey = "ApiLog.Exception";
 
-    // Um só jeito de obter o id: é ele que liga o ProblemDetails ao registro em api_logs.
-    public static string GetTraceId(this HttpContext context) =>
-        Activity.Current?.Id ?? context.TraceIdentifier;
+public static void SetLoggedException(this HttpContext context, Exception exception) =>
+    context.Items[ExceptionKey] = exception;
 
-    public static void SetLoggedException(this HttpContext context, Exception exception) =>
-        context.Items[ExceptionKey] = exception;
-
-    public static Exception? GetLoggedException(this HttpContext context) =>
-        context.Items[ExceptionKey] as Exception;
-}
+public static Exception? GetLoggedException(this HttpContext context) =>
+    context.Items[ExceptionKey] as Exception;
 ```
 
 ```csharp
@@ -2476,6 +2693,28 @@ private static void AddApiRequestLogging(this IServiceCollection services)
 }
 ```
 
+No `AddApiConfiguration`:
+
+```csharp
+services.AddValidatedOptions<ApiLoggingOptions>(ApiLoggingOptions.SectionName);
+services.AddApiRequestLogging();
+```
+
+No `GlobalExceptionHandler`, depois do `if` de cancelamento:
+
+```csharp
+// O RequestLoggingMiddleware fica por fora deste handler e lê a exceção daqui.
+context.SetLoggedException(exception);
+```
+
+No `Program.cs`, entre `UseSerilogRequestLogging` e `UseExceptionHandler`:
+
+```csharp
+// Por fora do exception handler, para enxergar a resposta de erro já formatada. Por dentro,
+// a exceção passaria direto e o middleware não saberia o status.
+app.UseMiddleware<RequestLoggingMiddleware>();
+```
+
 ### Controller
 
 Chama casos de uso, como qualquer outro. A policy na classe vale para todas as ações.
@@ -2526,7 +2765,7 @@ public sealed class AdminLogsController : ControllerBase
 
 ---
 
-## 9. Testes
+## 12. Testes
 
 Stack: xUnit, FluentAssertions e NSubstitute nos unitários; `WebApplicationFactory` + Testcontainers
 na integração. FluentAssertions está só no `UnitTests`, por isso os exemplos de integração usam o
@@ -2629,7 +2868,7 @@ Os testes mais valiosos aqui:
 
 ---
 
-## 10. Deploy
+## 13. Deploy
 
 O workflow fica no repo da API, em `.github/workflows/`. Ele parte do `main_api-controle-financeiro.yml`,
 com uma diferença importante: roda em **`ubuntu-latest`**, e não em `windows-latest`, porque o
@@ -2710,46 +2949,19 @@ precisarão de um armazenamento próprio.
 
 ---
 
-## 11. Ordem sugerida de desenvolvimento
-
-Cada passo termina com algo rodando, e cada um apoia o seguinte.
-
-1. **Referências e pacotes** (seção 1). Corrigir os caminhos dos testes. Compila vazia.
-2. **Configuração base e Serilog** (seção 7): `appsettings`, Options, Serilog, JSON, `ProblemDetails`,
-   health check e pipeline. `/health` responde.
-3. **Identity + DbContext + primeira migration.** Inclui OpenAPI com bearer, senha e role `Admin`.
-   Registrar e logar pelo Scalar.
-4. **`ICurrentUser`, filtro global, `GlobalExceptionHandler`.** A fundação de tudo o que vem depois.
-5. **Profile**: a feature mais simples (1:1, sem lista). Valida o caminho inteiro: request →
-   validator → caso de uso → repositório → mapping → response.
-6. **WeightEntries**: primeiro CRUD e primeira lista paginada (`PaginationParameters`,
-   `PagedResponse<T>`, `ToPagedResponseAsync`).
-7. **Log em banco** (seção 8): entra aqui porque já há endpoint, paginação e erro para testar, e
-   ajuda a diagnosticar tudo o que vem depois.
-8. **Exercises**: seed global, filtro com `UserId` nulo, arquivamento, `search` com collation.
-9. **Workouts**: primeiro agregado com filhos.
-10. **WorkoutSessions**: idempotência, volume e PR. A parte mais rica do domínio.
-11. **CardioSessions**: repete o padrão da sessão, mais simples.
-12. **Dashboard e progresso por exercício**: só leitura, consultas agregadas.
-13. **Deploy** (seção 10): pode vir antes, assim que houver algo para publicar.
-
-Testes de integração de isolamento e idempotência entram junto com os passos 5 e 10.
-
----
-
-## 12. Pontos em aberto
+## 14. Pontos em aberto
 
 A lista oficial está em "Decisões em aberto" do `Planejamento.md`, que também traz `/register`
 público, "esqueci a senha" e a licença do FluentAssertions. Aqui ficam os dois que afetam os exemplos
 deste documento.
 
-### 12.1 PR dentro da mesma sessão
+### 14.1 PR dentro da mesma sessão
 
 "Carga maior que qualquer série anterior": as séries **da mesma sessão** contam como anteriores?
 O exemplo diz que sim: se a 1ª série bate o recorde com 100 kg e a 2ª faz 105 kg, as duas são PR. A
 alternativa é marcar só a melhor série do exercício no dia.
 
-### 12.2 `DaysOfWeek` como texto
+### 14.2 `DaysOfWeek` como texto
 
 O planejamento grava enum como texto. Com `[Flags]`, o texto vira `"Monday, Wednesday"`, tanto no
 banco quanto na API. Funciona (o `Enum.Parse` entende vírgula), mas não dá para filtrar no SQL por

@@ -163,13 +163,19 @@ ProjetoAcademiaAPI/
 │   │   ├── Exceptions/        (DomainException, NotFoundException, ConflictException)
 │   │   └── Common/            (EntityBase, IUserOwned)
 │   ├── ProjetoAcademiaAPI.Application/
-│   │   ├── Abstractions/      (ICurrentUser, IUnitOfWork, IApiLogSwitch, I...Repository)
+│   │   ├── Interfaces/        (ICurrentUser, IUnitOfWork, IApiLogSwitch)
+│   │   │   └── Repositories/  (I...Repository)
 │   │   ├── Common/            (PaginationParameters, PagedResponse<T>)
 │   │   └── Features/
 │   │       └── <Feature>/     (UseCases, Requests, Responses, Validators, Mappings)
 │   ├── ProjetoAcademiaAPI.Infra/
-│   │   ├── Persistence/       (AppDbContext, Configurations, Migrations, Repositories, Seed)
-│   │   └── Identity/
+│   │   ├── Configuration/     (...Configuration do EF Core)
+│   │   ├── Context/           (AppDbContext)
+│   │   ├── DI/                (registro dos serviços da Infra)
+│   │   ├── Extensions/        (ToPagedResponseAsync)
+│   │   ├── Migrations/
+│   │   ├── Repositories/
+│   │   └── Seed/
 │   └── ProjetoAcademiaAPI.Api/
 │       ├── Controllers/
 │       ├── Configuration/     (extensões de registro, Options, transformer do OpenAPI)
@@ -479,6 +485,8 @@ Registradas em 2026-10-30:
   offline pendentes.
 - **Exceções:** `DomainException`, `NotFoundException` e `ConflictException` em `Domain/Exceptions`.
 - **Mock nos testes:** NSubstitute.
+- **Estrutura de pastas do backend:** vale a do projeto, com `Interfaces/` na `Application` no lugar
+  de `Abstractions/` e pastas direto na raiz da `Infra`, sem `Persistence/` nem `Identity/`.
 
 ## Decisões em aberto
 
