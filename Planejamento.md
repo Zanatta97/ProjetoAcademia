@@ -1,6 +1,6 @@
 # Planejamento — Projeto Academia
 
-> Atualizado em 2026-10-30
+> Atualizado em 2026-12-01
 
 ## Domínio
 
@@ -98,6 +98,28 @@ Sincronização das sessões:
   `(user_id, client_id)`: um reenvio devolve a sessão já gravada, sem duplicar.
 - Até receber o `Id` do servidor, a sessão fica marcada como pendente no SQLite e o app tenta de
   novo quando a conexão volta.
+
+### Sessão esquecida em andamento
+
+Treino ou cardio que nunca foi finalizado fica no SQLite sem `FinishedAt`. Tudo se resolve no app:
+a API ainda não recebeu a sessão.
+
+- **Quando perguntar:** ao abrir o app, se a última atividade da sessão em andamento foi há mais de
+  3 horas. Com menos que isso, o app volta direto para a tela da sessão.
+- **Última atividade:** no treino, o `CompletedAt` da última série (sem série, o `StartedAt`). No
+  cardio, o `StartedAt`, porque ele não tem eventos intermediários.
+- **Opções:** finalizar informando o término, ou descartar.
+- **Término sugerido:** no treino, o `CompletedAt` da última série. No cardio, nenhum: o cronômetro
+  continuou contando, e "agora" daria um cardio de horas. O usuário informa o término ou a duração em
+  minutos, e o app calcula o `FinishedAt`.
+- **Validação no app:** o término não pode ser anterior à última atividade nem posterior a agora.
+- **Treino sem nenhuma série:** só pode ser descartado, para não gerar sessão de volume zero.
+- **Descartar:** apaga a sessão do SQLite (no treino, com as séries), com confirmação, porque não tem
+  volta. Nada vai para a API.
+- **Depois de finalizar:** segue a sincronização acima. O `DurationSeconds` é calculado a partir do
+  término informado.
+- **Treino e cardio abertos ao mesmo tempo:** uma pergunta por vez, começando pela sessão mais
+  antiga.
 
 ## Arquitetura
 
@@ -487,6 +509,12 @@ Registradas em 2026-10-30:
 - **Mock nos testes:** NSubstitute.
 - **Estrutura de pastas do backend:** vale a do projeto, com `Interfaces/` na `Application` no lugar
   de `Abstractions/` e pastas direto na raiz da `Infra`, sem `Persistence/` nem `Identity/`.
+
+Registradas em 2026-12-01:
+
+- **Sessão esquecida em andamento:** treino ou cardio sem `FinishedAt` cuja última atividade passou
+  de 3 horas é finalizado com o término informado pelo usuário ou descartado. Decidido no app, sem a
+  API.
 
 ## Decisões em aberto
 
