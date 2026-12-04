@@ -332,15 +332,15 @@ De segunda a domingo, no fuso (`TimeZone`) do perfil. O cardio entra como minuto
 
 Endpoints (prefixo `/api`, recurso no plural em kebab-case): `profile`, `weight-entries`,
 `exercises`, `workouts`, `workout-sessions`, `cardio-sessions`, `dashboard/weekly`,
-`exercises/{id}/progress`, `admin/logs`. Autenticação em `/api/auth` (`MapIdentityApi`). Fora do
-prefixo: `/health`.
+`dashboard/progress`, `exercises/{id}/progress`, `admin/logs`. Autenticação em `/api/auth`
+(`MapIdentityApi`). Fora do prefixo: `/health`.
 
 | Paginam (`GET`) | Ordem fixa | Não paginam (`GET`) |
 |---|---|---|
 | `exercises` | `Name`, `Id` | `workouts` |
 | `weight-entries` | `RecordedOn` desc, `Id` desc | `exercises/{id}/progress` |
 | `workout-sessions` | `StartedAt` desc, `Id` desc | `dashboard/weekly` |
-| `cardio-sessions` | `StartedAt` desc, `Id` desc | |
+| `cardio-sessions` | `StartedAt` desc, `Id` desc | `dashboard/progress` |
 | `admin/logs` | `OccurredAt` desc, `Id` desc | |
 
 - Query: `page` e `pageSize` (padrão 20, máximo 100, mínimos 1), em `PaginationParameters`, classe
@@ -349,6 +349,10 @@ prefixo: `/health`.
   ordenação é estável e aplicada pelo repositório antes dela.
 - `exercises` aceita os filtros `search` e `muscleGroup`. A coluna `Name` usa collation que ignora
   acento (ex.: `Latin1_General_CI_AI`), para `biceps` achar `bíceps`.
+- `dashboard/progress` devolve, por exercício, a melhor série de cada dia no período (sem
+  paginação). Query: `startDate` e `endDate` (`DateOnly`, dias no fuso do perfil, `endDate` ≥
+  `startDate`) e `includeArchivedExercises` (bool). É a versão de todos os exercícios de
+  `exercises/{id}/progress`.
 - **Risco:** o máximo de 100 por página obriga o app a buscar várias páginas para montar o cache
   offline do catálogo.
 
