@@ -14,7 +14,7 @@ ProjetoAcademia/                 (repo pai, só documentação — trabalhar sem
 ├── CLAUDE.md
 ├── docs/                        (material de apoio, não oficial)
 ├── prot_tipo_app_de_academia_for_a_foco.html   (protótipo visual)
-├── ProjetoAcademiaAPI/          (submodule — backend .NET 10)
+├── ProjetoAcademiaAPI/          (submodule — backend .NET 11)
 └── ProjetoAcademiaFront/        (submodule — React Native + Expo)
 ```
 
