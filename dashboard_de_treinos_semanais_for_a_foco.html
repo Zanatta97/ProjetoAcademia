@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TITAN FIT — Dashboard de Treinos Semanais (Força & Foco)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        app: {
+                            bg: '#0F1016',         // Grafite Escuro (Fundo Principal)
+                            card: '#1C1E26',       // Superfícies / Cards
+                            elevated: '#252834',   // Estado elevado / Hover
+                            border: '#2A2D3A',     // Borda sutil
+                            primary: '#0066FF',    // Azul Elétrico
+                            royal: '#2563EB',      // Azul Royal
+                            amber: '#F59E0B',      // Âmbar / Dourado (Estímulo & Streak)
+                            textMain: '#F3F4F6',   // Texto Principal
+                            textMuted: '#9CA3AF',  // Texto Secundário
+                        },
+                        semantic: {
+                            success: '#22C55E',    // Concluído / Meta atingida
+                            pending: '#3B82F6',    // Próximo / Agendado
+                            missed: '#EF4444',     // Perdido / Alerta
+                            rest: '#4B5563',       // Descanso programado
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <style>
+        body {
+            background-color: #090A0F;
+            color: #F3F4F6;
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+        }
+
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Gradientes Sutis */
+        .bg-gradient-cta {
+            background: linear-gradient(135deg, #2563EB 0%, #0066FF 100%);
+        }
+
+        .bg-gradient-hero-workout {
+            background: linear-gradient(135deg, rgba(37, 99, 235, 0.20) 0%, rgba(28, 30, 38, 0.96) 65%);
+        }
+
+        .bg-gradient-cardio-bar {
+            background: linear-gradient(90deg, #F59E0B 0%, #22C55E 100%);
+        }
+
+        .bg-gradient-amber-soft {
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.16) 0%, rgba(28, 30, 38, 0.95) 100%);
+        }
+
+        /* Brilho ambiente sutil */
+        .glow-blue {
+            box-shadow: 0 0 24px -4px rgba(37, 99, 235, 0.35);
+        }
+
+        /* Scrollbar personalizada para viewport mobile */
+        .phone-scroll::-webkit-scrollbar {
+            width: 4px;
+        }
+        .phone-scroll::-webkit-scrollbar-track {
+            background: #0F1016;
+        }
+        .phone-scroll::-webkit-scrollbar-thumb {
+            background: #2A2D3A;
+            border-radius: 9999px;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col lg:flex-row items-center lg:items-start justify-center p-4 md:p-8 gap-8 max-w-[1440px] mx-auto">
+
+    <!-- Toast Global de Feedback -->
+    <div id="toast" class="fixed top-5 right-5 z-50 transform translate-y-[-150%] opacity-0 transition-all duration-300 pointer-events-none flex items-center gap-3 px-4 py-3 rounded-xl bg-[#1C1E26] border border-[#2A2D3A] shadow-2xl">
+        <span id="toast-dot" class="w-2.5 h-2.5 rounded-full bg-[#0066FF]"></span>
+        <span id="toast-msg" class="text-xs font-semibold text-[#F3F4F6]">Atualizado!</span>
+    </div>
+
+    <!-- ==========================================
+         PAINEL LATERAL: CONTROLES DE SIMULAÇÃO & GUIA
+         ========================================== -->
+    <aside class="w-full lg:w-[430px] bg-[#0F1016] border border-[#2A2D3A] rounded-3xl p-6 shadow-2xl flex-shrink-0 space-y-6">
+        <!-- Cabeçalho -->
+        <div class="border-b border-[#2A2D3A] pb-4">
+            <div class="flex items-center gap-2 mb-2">
+                <span class="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[#0066FF]/15 text-[#3B82F6] border border-[#0066FF]/30">
+                    Paleta #3 • Força & Foco
+                </span>
+                <span class="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+                    Visão Semanal
+                </span>
+            </div>
+            <h1 class="text-xl font-extrabold text-[#F3F4F6] tracking-tight">Dashboard de Treinos Semanais</h1>
+            <p class="text-xs text-[#9CA3AF] mt-1 leading-relaxed">
+                Arquitetura visual projetada para dar clareza imediata sobre adesão semanal, próximo treino do split, volume acumulado e meta de cardio.
+            </p>
+        </div>
+
+        <!-- Simulador de Ações do Usuário -->
+        <div class="space-y-3">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-[#9CA3AF] flex items-center gap-1.5">
+                <i data-lucide="sliders" class="w-3.5 h-3.5 text-[#0066FF]"></i>
+                Simular Interações no App
+            </h2>
+
+            <button id="btn-sim-workout" onclick="toggleNextWorkoutComplete()" class="w-full p-3.5 rounded-2xl bg-[#1C1E26] hover:bg-[#252834] border border-[#0066FF]/40 text-left transition flex items-center justify-between group">
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-gradient-cta text-white flex items-center justify-center shadow">
+                        <i data-lucide="check-circle-2" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <p id="sim-workout-title" class="text-xs font-bold text-[#F3F4F6]">Concluir Próximo Treino (Treino C)</p>
+                        <p class="text-[11px] text-[#9CA3AF]">Atualiza calendário, tonelagem, séries e próximo foco</p>
+                    </div>
+                </div>
+                <i data-lucide="arrow-right" class="w-4 h-4 text-[#3B82F6] group-hover:translate-x-0.5 transition-transform"></i>
+            </button>
+
+            <div class="grid grid-cols-2 gap-2.5">
+                <button onclick="addCardioMinutes(15)" class="p-3 rounded-2xl bg-[#1C1E26] hover:bg-[#252834] border border-[#F59E0B]/40 text-left transition flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#F59E0B] flex items-center justify-center font-mono font-bold text-xs">
+                        +15m
+                    </div>
+                    <div>
+                        <p class="text-xs font-bold text-[#F3F4F6]">Somar Cardio</p>
+                        <p class="text-[10px] text-[#9CA3AF]">Meta: 150 min</p>
+                    </div>
+                </button>
+
+                <button onclick="toggleMissedDay()" class="p-3 rounded-2xl bg-[#1C1E26] hover:bg-[#252834] border border-[#EF4444]/40 text-left transition flex items-center gap-2.5">
+                    <div class="w-8 h-8 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/40 text-[#EF4444] flex items-center justify-center">
+                        <i data-lucide="alert-circle" class="w-4 h-4"></i>
+                    </div>
+                    <div>
+                        <p class="text-xs font-bold text-[#F3F4F6]">Simular Falta</p>
+                        <p class="text-[10px] text-[#9CA3AF]">Testar cor #EF4444</p>
+                    </div>
+                </button>
+            </div>
+
+            <button onclick="resetDashboard()" class="w-full py-2 rounded-xl bg-[#161820] hover:bg-[#1C1E26] border border-[#2A2D3A] text-[11px] font-semibold text-[#9CA3AF] hover:text-[#F3F4F6] transition flex items-center justify-center gap-1.5">
+                <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+                Resetar Estado Inicial da Semana
+            </button>
+        </div>
+
+        <!-- Legenda Semântica Aplicada -->
+        <div class="space-y-2.5 pt-2 border-t border-[#2A2D3A]">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">Código Visual & Semântica</h2>
+            <div class="grid grid-cols-2 gap-2 text-[11px]">
+                <div class="p-2.5 rounded-xl bg-[#22C55E]/10 border border-[#22C55E]/30 flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-[#22C55E]"></span>
+                    <span class="text-[#F3F4F6] font-medium">Realizado (<code class="font-mono text-[#22C55E]">#22C55E</code>)</span>
+                </div>
+                <div class="p-2.5 rounded-xl bg-[#2563EB]/15 border border-[#2563EB]/40 flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-[#2563EB]"></span>
+                    <span class="text-[#F3F4F6] font-medium">Hoje / Foco (<code class="font-mono text-[#3B82F6]">#2563EB</code>)</span>
+                </div>
+                <div class="p-2.5 rounded-xl bg-[#F59E0B]/10 border border-[#F59E0B]/30 flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-[#F59E0B]"></span>
+                    <span class="text-[#F3F4F6] font-medium">Cardio / Streak (<code class="font-mono text-[#F59E0B]">#F59E0B</code>)</span>
+                </div>
+                <div class="p-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 flex items-center gap-2">
+                    <span class="w-2.5 h-2.5 rounded-full bg-[#EF4444]"></span>
+                    <span class="text-[#F3F4F6] font-medium">Perdido (<code class="font-mono text-[#EF4444]">#EF4444</code>)</span>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <!-- ==========================================
+         VIEWPORT MOBILE: DASHBOARD DE TREINOS SEMANAIS
+         ========================================== -->
+    <main class="flex flex-col items-center justify-center flex-1 w-full">
+        
+        <div class="relative w-full max-w-[416px] h-[845px] bg-[#0F1016] rounded-[46px] border-[10px] border-[#222530] shadow-[0_25px_75px_-15px_rgba(37,99,235,0.28)] flex flex-col overflow-hidden">
+            
+            <!-- Status Bar iOS/Android -->
+            <div class="h-11 px-6 flex items-center justify-between bg-[#0F1016] z-30 flex-shrink-0">
+                <span class="text-xs font-mono font-semibold text-[#F3F4F6] tabular-nums">09:40</span>
+                <div class="w-24 h-4 bg-[#07080B] rounded-full flex items-center justify-end px-2">
+                    <span class="w-1.5 h-1.5 rounded-full bg-[#22C55E]"></span>
+                </div>
+                <div class="flex items-center gap-1.5 text-[#F3F4F6]">
+                    <i data-lucide="signal" class="w-3.5 h-3.5"></i>
+                    <i data-lucide="wifi" class="w-3.5 h-3.5"></i>
+                    <i data-lucide="battery-full" class="w-4 h-4 text-[#22C55E]"></i>
+                </div>
+            </div>
+
+            <!-- Conteúdo Rolável da Dashboard -->
+            <div class="flex-1 overflow-y-auto phone-scroll px-4 pb-24 space-y-4">
+                
+                <!-- 1. HEADER & CONSISTÊNCIA (STREAK) -->
+                <header class="pt-1 flex items-start justify-between gap-2">
+                    <div>
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-[#3B82F6]">
+                                Semana 04 • Dezembro 2026
+                            </span>
+                        </div>
+                        <h2 class="text-lg font-extrabold text-[#F3F4F6] tracking-tight mt-0.5">
+                            Visão Geral da Semana
+                        </h2>
+                        <p class="text-xs text-[#9CA3AF]">Mesociclo: Hipertrofia & Força Base</p>
+                    </div>
+
+                    <!-- Pill de Consistência / Streak em Âmbar -->
+                    <div class="flex flex-col items-end flex-shrink-0">
+                        <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/40 text-[#F59E0B]">
+                            <i data-lucide="flame" class="w-3.5 h-3.5 fill-current"></i>
+                            <span class="text-[11px] font-mono font-bold tabular-nums">4 sem</span>
+                        </div>
+                        <span id="header-adherence-text" class="text-[10px] font-mono text-[#9CA3AF] mt-1 tabular-nums">
+                            Adesão: 40%
+                        </span>
+                    </div>
+                </header>
+
+                <!-- 2. CALENDÁRIO SEMANAL INTERATIVO (SEG A DOM) -->
+                <section class="p-3.5 rounded-2xl bg-[#1C1E26] border border-[#2A2D3A] shadow-lg">
+                    <div class="flex items-center justify-between mb-3">
+                        <span class="text-[11px] font-bold uppercase tracking-wider text-[#9CA3AF] flex items-center gap-1.5">
+                            <i data-lucide="calendar" class="w-3.5 h-3.5 text-[#3B82F6]"></i>
+                            Frequência (Seg – Dom)
+                        </span>
+                        <span id="week-count-badge" class="text-[11px] font-mono font-bold text-[#F3F4F6] tabular-nums">
+                            2 de 5 treinos feitos
+                        </span>
+                    </div>
+
+                    <!-- Tira de 7 Dias -->
+                    <div id="week-strip" class="grid grid-cols-7 gap-1.5">
+                        <!-- Renderizado dinamicamente via JS -->
+                    </div>
+
+                    <!-- Gaveta de Resumo do Dia Selecionado -->
+                    <div id="day-detail-drawer" class="mt-3 pt-3 border-t border-[#2A2D3A] flex items-center justify-between gap-2 text-xs">
+                        <!-- Preenchido dinamicamente ao clicar em qualquer dia -->
+                    </div>
+                </section>
+
+                <!-- 3. HERO CARD: PRÓXIMO TREINO -->
+                <section id="next-workout-card" class="p-4 rounded-2xl bg-gradient-hero-workout border border-[#2563EB]/50 glow-blue relative overflow-hidden transition-all duration-300">
+                    <div class="flex items-center justify-between mb-2">
+                        <span id="hero-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#2563EB]/25 border border-[#3B82F6]/40 text-[#60A5FA] text-[10px] font-mono font-bold uppercase tracking-wider">
+                            <span class="w-1.5 h-1.5 rounded-full bg-[#3B82F6] animate-ping"></span>
+                            Próximo Treino • Hoje
+                        </span>
+                        <span id="hero-duration" class="text-[11px] font-mono font-semibold text-[#9CA3AF] tabular-nums">
+                            ~65 min
+                        </span>
+                    </div>
+
+                    <h3 id="hero-title" class="text-base font-extrabold text-[#F3F4F6] tracking-tight">
+                        Treino C — Pernas Completo & Core
+                    </h3>
+                    <p id="hero-muscles" class="text-xs text-[#9CA3AF] mt-0.5">
+                        Quadríceps • Posteriores • Panturrilhas • Abdômen
+                    </p>
+
+                    <!-- Chips de Estrutura do Treino -->
+                    <div class="flex flex-wrap items-center gap-2 mt-3 mb-4">
+                        <span id="hero-exercises-chip" class="px-2 py-1 rounded-lg bg-[#0F1016]/80 border border-[#2A2D3A] text-[11px] font-mono text-[#F3F4F6] tabular-nums">
+                            6 exercícios
+                        </span>
+                        <span id="hero-sets-chip" class="px-2 py-1 rounded-lg bg-[#0F1016]/80 border border-[#2A2D3A] text-[11px] font-mono text-[#F3F4F6] tabular-nums">
+                            18 séries válidas
+                        </span>
+                        <span class="px-2 py-1 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[10px] font-mono font-semibold text-[#F59E0B]">
+                            Foco: Agachamento Livre
+                        </span>
+                    </div>
+
+                    <!-- Botões de Ação -->
+                    <div class="flex items-center gap-2">
+                        <button onclick="startWorkoutToast()" class="flex-1 py-2.5 px-4 rounded-xl bg-gradient-cta hover:opacity-95 text-white font-bold text-xs shadow-lg shadow-[#0066FF]/30 transition flex items-center justify-center gap-2">
+                            <i data-lucide="play" class="w-3.5 h-3.5 fill-current"></i>
+                            <span id="hero-cta-label">Iniciar Treino C</span>
+                        </button>
+                        <button onclick="toggleNextWorkoutComplete()" title="Marcar treino como concluído" class="py-2.5 px-3 rounded-xl bg-[#0F1016]/90 hover:bg-[#22C55E]/20 border border-[#2A2D3A] hover:border-[#22C55E] text-[#9CA3AF] hover:text-[#22C55E] transition flex items-center justify-center">
+                            <i data-lucide="check" class="w-4 h-4 stroke-[2.5]"></i>
+                        </button>
+                    </div>
+                </section>
+
+                <!-- 4. META SEMANAL DE CARDIO -->
+                <section class="p-4 rounded-2xl bg-[#1C1E26] border border-[#2A2D3A]">
+                    <div class="flex items-center justify-between mb-2">
+                        <div class="flex items-center gap-2">
+                            <div class="w-8 h-8 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/30 text-[#F59E0B] flex items-center justify-center">
+                                <i data-lucide="heart-pulse" class="w-4 h-4"></i>
+                            </div>
+                            <div>
+                                <h3 class="text-xs font-bold text-[#F3F4F6]">Meta Semanal de Cardio</h3>
+                                <p id="cardio-sessions-label" class="text-[11px] text-[#9CA3AF]">3 sessões • Esteira Inclinada & Bike</p>
+                            </div>
+                        </div>
+
+                        <button onclick="addCardioMinutes(15)" class="px-2.5 py-1.5 rounded-lg bg-[#0F1016] hover:bg-[#252834] border border-[#2A2D3A] hover:border-[#F59E0B] text-[11px] font-mono font-bold text-[#F59E0B] transition flex items-center gap-1">
+                            <i data-lucide="plus" class="w-3 h-3"></i>15m
+                        </button>
+                    </div>
+
+                    <!-- Valores Numéricos em JetBrains Mono -->
+                    <div class="flex items-baseline justify-between mt-3 mb-1.5">
+                        <div class="font-mono tabular-nums">
+                            <span id="cardio-current" class="text-lg font-extrabold text-[#F3F4F6]">105</span>
+                            <span class="text-xs text-[#9CA3AF]"> / 150 min</span>
+                        </div>
+                        <span id="cardio-percent-badge" class="text-xs font-mono font-bold text-[#F59E0B] tabular-nums">
+                            70% da meta
+                        </span>
+                    </div>
+
+                    <!-- Barra de Progresso com Gradiente Sutil -->
+                    <div class="w-full h-2.5 rounded-full bg-[#0F1016] border border-[#2A2D3A] p-0.5 overflow-hidden">
+                        <div id="cardio-progress-bar" class="h-full rounded-full bg-gradient-cardio-bar transition-all duration-500" style="width: 70%"></div>
+                    </div>
+
+                    <div class="flex items-center justify-between mt-2 text-[10px] text-[#9CA3AF] font-mono tabular-nums">
+                        <span id="cardio-remaining">Faltam 45 min para fechar</span>
+                        <span>Zona 2 (130–145 bpm)</span>
+                    </div>
+                </section>
+
+                <!-- 5. GRID DE KPIs SEMANAIS (VOLUME, SÉRIES VÁLIDAS, CALORIAS) -->
+                <section class="grid grid-cols-3 gap-2">
+                    <div class="p-3 rounded-2xl bg-[#1C1E26] border border-[#2A2D3A]">
+                        <span class="text-[10px] font-medium text-[#9CA3AF] block">Volume Total</span>
+                        <span id="kpi-volume" class="text-sm font-mono font-extrabold text-[#F3F4F6] mt-0.5 block tabular-nums">26.8t</span>
+                        <span class="text-[10px] font-mono text-[#22C55E] flex items-center gap-0.5 mt-0.5 tabular-nums">
+                            <i data-lucide="trending-up" class="w-2.5 h-2.5"></i>+4.2%
+                        </span>
+                    </div>
+
+                    <div class="p-3 rounded-2xl bg-[#1C1E26] border border-[#2A2D3A]">
+                        <span class="text-[10px] font-medium text-[#9CA3AF] block">Séries Válidas</span>
+                        <span id="kpi-sets" class="text-sm font-mono font-extrabold text-[#F3F4F6] mt-0.5 block tabular-nums">34/84</span>
+                        <span class="text-[10px] font-mono text-[#3B82F6] mt-0.5 block tabular-nums">
+                            RIR 1–2 alvo
+                        </span>
+                    </div>
+
+                    <div class="p-3 rounded-2xl bg-[#1C1E26] border border-[#2A2D3A]">
+                        <span class="text-[10px] font-medium text-[#9CA3AF] block">Tempo Ativo</span>
+                        <span id="kpi-time" class="text-sm font-mono font-extrabold text-[#F3F4F6] mt-0.5 block tabular-nums">3h 42m</span>
+                        <span class="text-[10px] font-mono text-[#F59E0B] mt-0.5 block tabular-nums">
+                            Musc + Cardio
+                        </span>
+                    </div>
+                </section>
+
+                <!-- 6. CHECKLIST DO SPLIT SEMANAL (REALIZADOS VS PENDENTES) -->
+                <section class="space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-xs font-bold uppercase tracking-wider text-[#9CA3AF]">
+                            Divisão da Semana (Split ABCDE)
+                        </h3>
+                        <span class="text-[10px] text-[#9CA3AF]">Toque p/ ver exercícios</span>
+                    </div>
+
+                    <div id="weekly-split-list" class="space-y-2">
+                        <!-- Renderizado dinamicamente via JS -->
+                    </div>
+                </section>
+
+            </div>
+
+            <!-- BOTTOM NAVIGATION BAR (GLASS DARK) -->
+            <nav class="h-[64px] bg-[#14161D]/95 backdrop-blur-md border-t border-[#2A2D3A] px-6 flex items-center justify-between z-30 flex-shrink-0">
+                <button class="flex flex-col items-center gap-1 text-[#0066FF] transition">
+                    <i data-lucide="layout-grid" class="w-5 h-5"></i>
+                    <span class="text-[10px] font-bold">Semana</span>
+                </button>
+                <button onclick="showToast('Abrindo biblioteca de treinos ABCDE...', '#3B82F6')" class="flex flex-col items-center gap-1 text-[#9CA3AF] hover:text-[#F3F4F6] transition">
+                    <i data-lucide="dumbbell" class="w-5 h-5"></i>
+                    <span class="text-[10px] font-medium">Treinos</span>
+                </button>
+                <button onclick="showToast('Abrindo gráficos de progressão de carga...', '#22C55E')" class="flex flex-col items-center gap-1 text-[#9CA3AF] hover:text-[#F3F4F6] transition">
+                    <i data-lucide="bar-chart-3" class="w-5 h-5"></i>
+                    <span class="text-[10px] font-medium">Evolução</span>
+                </button>
+                <button onclick="showToast('Perfil e metas do mesociclo', '#F59E0B')" class="flex flex-col items-center gap-1 text-[#9CA3AF] hover:text-[#F3F4F6] transition">
+                    <i data-lucide="user" class="w-5 h-5"></i>
+                    <span class="text-[10px] font-medium">Perfil</span>
+                </button>
+            </nav>
+
+        </div>
+    </main>
+
+    <!-- ==========================================
+         SCRIPT DE ESTADO E INTERATIVIDADE
+         ========================================== -->
+    <script>
+        // Dados iniciais da semana (Seg 30 Nov a Dom 06 Dez)
+        const initialWeekDays = [
+            {
+                id: 'seg', short: 'S', label: 'Segunda, 30/11', date: '30',
+                status: 'done', // done | cardio | today | pending | missed | rest
+                workoutId: 'A',
+                summaryTitle: 'Treino A • Peito & Tríceps',
+                summaryMeta: '58 min • 12.450 kg movidos • 1 PR'
+            },
+            {
+                id: 'ter', short: 'T', label: 'Terça, 01/12', date: '01',
+                status: 'done',
+                workoutId: 'B',
+                summaryTitle: 'Treino B • Costas & Bíceps',
+                summaryMeta: '62 min • 14.350 kg movidos'
+            },
+            {
+                id: 'qua', short: 'Q', label: 'Quarta, 02/12', date: '02',
+                status: 'cardio',
+                workoutId: null,
+                summaryTitle: 'Descanso Ativo + Cardio Zona 2',
+                summaryMeta: '45 min Esteira Inclinada (12% • 5.5 km/h)'
+            },
+            {
+                id: 'qui', short: 'Q', label: 'Quinta, 03/12 (Hoje)', date: '03',
+                status: 'today',
+                workoutId: 'C',
+                summaryTitle: 'Treino C • Pernas Completo & Core',
+                summaryMeta: 'Agendado • 6 exercícios • ~65 min'
+            },
+            {
+                id: 'sex', short: 'S', label: 'Sexta, 04/12', date: '04',
+                status: 'pending',
+                workoutId: 'D',
+                summaryTitle: 'Treino D • Ombros & Trapézio',
+                summaryMeta: 'Agendado • 5 exercícios • ~50 min'
+            },
+            {
+                id: 'sab', short: 'S', label: 'Sábado, 05/12', date: '05',
+                status: 'pending',
+                workoutId: 'E',
+                summaryTitle: 'Treino E • Braços & Pontos Fracos',
+                summaryMeta: 'Agendado • 6 exercícios • ~55 min'
+            },
+            {
+                id: 'dom', short: 'D', label: 'Domingo, 06/12', date: '06',
+                status: 'rest',
+                workoutId: null,
+                summaryTitle: 'Descanso Total & Recuperação',
+                summaryMeta: 'Foco em sono, hidratação e mobilidade leve'
+            }
+        ];
+
+        const initialSplitWorkouts = [
+            {
+                id: 'A',
+                code: 'Treino A',
+                name: 'Peito & Tríceps',
+                dayText: 'Realizado • Seg (30/11)',
+                status: 'done',
+                volume: '12.450 kg',
+                sets: 17,
+                duration: '58 min',
+                expanded: false,
+                exercises: [
+                    { name: 'Supino Inclinado c/ Halteres', sets: '2 Feeder + 3 Working (6-8 reps)', top: '38 kg' },
+                    { name: 'Supino Reto Máquina Articulada', sets: '3 Working (8-10 reps)', top: '90 kg' },
+                    { name: 'Crucifixo Peck Deck', sets: '3 Working (12-15 reps)', top: '65 kg' },
+                    { name: 'Tríceps Pulley Corda + Francês', sets: '4 Working (10-12 reps)', top: '35 kg' }
+                ]
+            },
+            {
+                id: 'B',
+                code: 'Treino B',
+                name: 'Costas & Bíceps',
+                dayText: 'Realizado • Ter (01/12)',
+                status: 'done',
+                volume: '14.350 kg',
+                sets: 17,
+                duration: '62 min',
+                expanded: false,
+                exercises: [
+                    { name: 'Puxada Alta Pegada Aberta', sets: '2 Feeder + 3 Working (8-10 reps)', top: '75 kg' },
+                    { name: 'Remada Curvada Barra Livre', sets: '3 Working (6-8 reps)', top: '84 kg' },
+                    { name: 'Remada Baixa Triângulo', sets: '3 Working (10-12 reps)', top: '70 kg' },
+                    { name: 'Rosca Direta Barra W', sets: '3 Working (8-10 reps)', top: '36 kg' }
+                ]
+            },
+            {
+                id: 'C',
+                code: 'Treino C',
+                name: 'Pernas Completo & Core',
+                dayText: 'Hoje • Qui (03/12)',
+                status: 'today',
+                volume: 'Est. 18.200 kg',
+                sets: 18,
+                duration: '~65 min',
+                expanded: false,
+                exercises: [
+                    { name: 'Agachamento Livre Barra', sets: '3 Feeder + 3 Working (5-7 reps)', top: 'Alvo: 140 kg' },
+                    { name: 'Leg Press 45°', sets: '3 Working (10-12 reps)', top: 'Alvo: 260 kg' },
+                    { name: 'Mesa Flexora', sets: '4 Working (10-12 reps)', top: 'Alvo: 55 kg' },
+                    { name: 'Cadeira Extensora (Drop-set final)', sets: '3 Working (12-15 reps)', top: 'Alvo: 70 kg' }
+                ]
+            },
+            {
+                id: 'D',
+                code: 'Treino D',
+                name: 'Ombros & Trapézio',
+                dayText: 'Agendado • Sex (04/12)',
+                status: 'pending',
+                volume: 'Est. 9.800 kg',
+                sets: 16,
+                duration: '~50 min',
+                expanded: false,
+                exercises: [
+                    { name: 'Desenvolvimento Halteres Sentado', sets: '2 Feeder + 3 Working (8-10 reps)', top: 'Alvo: 30 kg' },
+                    { name: 'Elevação Lateral Polia Média', sets: '4 Working (12-15 reps)', top: 'Alvo: 15 kg' },
+                    { name: 'Crucifixo Inverso Máquina', sets: '3 Working (12-15 reps)', top: 'Alvo: 45 kg' }
+                ]
+            },
+            {
+                id: 'E',
+                code: 'Treino E',
+                name: 'Braços & Pontos Fracos',
+                dayText: 'Agendado • Sáb (05/12)',
+                status: 'pending',
+                volume: 'Est. 10.100 kg',
+                sets: 16,
+                duration: '~55 min',
+                expanded: false,
+                exercises: [
+                    { name: 'Rosca Scott Máquina', sets: '2 Feeder + 3 Working (8-10 reps)', top: 'Alvo: 40 kg' },
+                    { name: 'Tríceps Testa Barra W', sets: '3 Working (8-10 reps)', top: 'Alvo: 38 kg' },
+                    { name: 'Panturrilha em Pé + Abdômen Infra', sets: '4 Working (12-15 reps)', top: 'Alvo: 85 kg' }
+                ]
+            }
+        ];
+
+        // Estado reativo
+        let state = {
+            days: JSON.parse(JSON.stringify(initialWeekDays)),
+            workouts: JSON.parse(JSON.stringify(initialSplitWorkouts)),
+            selectedDayId: 'qui',
+            cardioMinutes: 105,
+            cardioGoal: 150,
+            cardioSessions: 3,
+            nextWorkoutDone: false,
+            simulatedMissed: false
+        };
+
+        // Renderiza a Tira Semanal (Seg a Dom)
+        function renderWeekStrip() {
+            const strip = document.getElementById('week-strip');
+            strip.innerHTML = '';
+
+            state.days.forEach(day => {
+                const isSelected = day.id === state.selectedDayId;
+                let pillClasses = '';
+                let badgeHtml = '';
+
+                switch (day.status) {
+                    case 'done':
+                        pillClasses = 'bg-[#22C55E]/15 border-[#22C55E]/50 text-[#F3F4F6]';
+                        badgeHtml = `<span class="w-4 h-4 rounded-full bg-[#22C55E] text-[#0F1016] flex items-center justify-center"><i data-lucide="check" class="w-2.5 h-2.5 stroke-[3]"></i></span>`;
+                        break;
+                    case 'cardio':
+                        pillClasses = 'bg-[#F59E0B]/10 border-[#F59E0B]/40 text-[#F3F4F6]';
+                        badgeHtml = `<span class="w-4 h-4 rounded-full bg-[#F59E0B]/20 text-[#F59E0B] flex items-center justify-center"><i data-lucide="activity" class="w-2.5 h-2.5"></i></span>`;
+                        break;
+                    case 'today':
+                        pillClasses = 'bg-[#2563EB]/25 border-[#3B82F6] text-white shadow-md shadow-[#2563EB]/25';
+                        badgeHtml = `<span class="w-4 h-4 rounded-full bg-[#2563EB] text-white font-mono text-[9px] font-bold flex items-center justify-center">${day.workoutId}</span>`;
+                        break;
+                    case 'missed':
+                        pillClasses = 'bg-[#EF4444]/15 border-[#EF4444]/50 text-[#F3F4F6]';
+                        badgeHtml = `<span class="w-4 h-4 rounded-full bg-[#EF4444] text-white flex items-center justify-center"><i data-lucide="x" class="w-2.5 h-2.5 stroke-[3]"></i></span>`;
+                        break;
+                    case 'pending':
+                        pillClasses = 'bg-[#14161D] border-[#2A2D3A] text-[#9CA3AF] hover:border-[#3B82F6]/50';
+                        badgeHtml = `<span class="w-4 h-4 rounded-full border border-[#4B5563] text-[#9CA3AF] font-mono text-[9px] flex items-center justify-center">${day.workoutId}</span>`;
+                        break;
+                    default: // rest
+                        pillClasses = 'bg-[#121319] border-[#222530] text-[#6B7280]';
+                        badgeHtml = `<span class="w-4 h-4 rounded-full bg-[#1C1E26] text-[#6B7280] flex items-center justify-center"><i data-lucide="moon" class="w-2.5 h-2.5"></i></span>`;
+                }
+
+                const selectedRing = isSelected ? 'ring-2 ring-[#F3F4F6]/80 scale-[1.03]' : 'opacity-90 hover:opacity-100';
+
+                const btn = document.createElement('button');
+                btn.onclick = () => {
+                    state.selectedDayId = day.id;
+                    renderWeekStrip();
+                    renderDayDrawer();
+                };
+                btn.className = `flex flex-col items-center justify-between py-2 px-1 rounded-xl border transition-all duration-200 ${pillClasses} ${selectedRing}`;
+                btn.innerHTML = `
+                    <span class="text-[10px] font-bold uppercase">${day.short}</span>
+                    <span class="text-xs font-mono font-bold my-1 tabular-nums">${day.date}</span>
+                    ${badgeHtml}
+                `;
+                strip.appendChild(btn);
+            });
+        }
+
+        // Renderiza a Gaveta de Resumo do Dia Clicado
+        function renderDayDrawer() {
+            const day = state.days.find(d => d.id === state.selectedDayId) || state.days[3];
+            const drawer = document.getElementById('day-detail-drawer');
+
+            let statusTag = '';
+            if (day.status === 'done') {
+                statusTag = `<span class="px-2 py-0.5 rounded bg-[#22C55E]/15 text-[#22C55E] font-mono text-[10px] font-bold">Concluído</span>`;
+            } else if (day.status === 'today') {
+                statusTag = `<span class="px-2 py-0.5 rounded bg-[#2563EB]/20 text-[#60A5FA] font-mono text-[10px] font-bold">Hoje</span>`;
+            } else if (day.status === 'cardio') {
+                statusTag = `<span class="px-2 py-0.5 rounded bg-[#F59E0B]/15 text-[#F59E0B] font-mono text-[10px] font-bold">Cardio</span>`;
+            } else if (day.status === 'missed') {
+                statusTag = `<span class="px-2 py-0.5 rounded bg-[#EF4444]/15 text-[#EF4444] font-mono text-[10px] font-bold">Não realizado</span>`;
+            } else if (day.status === 'pending') {
+                statusTag = `<span class="px-2 py-0.5 rounded bg-[#2A2D3A] text-[#9CA3AF] font-mono text-[10px] font-bold">Agendado</span>`;
+            } else {
+                statusTag = `<span class="px-2 py-0.5 rounded bg-[#161820] text-[#6B7280] font-mono text-[10px]">Off</span>`;
+            }
+
+            drawer.innerHTML = `
+                <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                        <span class="text-[10px] font-mono text-[#9CA3AF]">${day.label}</span>
+                    </div>
+                    <p class="text-xs font-bold text-[#F3F4F6] truncate mt-0.5">${day.summaryTitle}</p>
+                    <p class="text-[11px] text-[#9CA3AF] truncate">${day.summaryMeta}</p>
+                </div>
+                <div class="flex-shrink-0">
+                    ${statusTag}
+                </div>
+            `;
+        }
+
+        // Renderiza o Card Principal "Próximo Treino"
+        function renderHeroWorkout() {
+            const heroCard = document.getElementById('next-workout-card');
+            const badge = document.getElementById('hero-badge');
+            const title = document.getElementById('hero-title');
+            const muscles = document.getElementById('hero-muscles');
+            const duration = document.getElementById('hero-duration');
+            const exChip = document.getElementById('hero-exercises-chip');
+            const setsChip = document.getElementById('hero-sets-chip');
+            const ctaLabel = document.getElementById('hero-cta-label');
+
+            if (!state.nextWorkoutDone) {
+                heroCard.className = "p-4 rounded-2xl bg-gradient-hero-workout border border-[#2563EB]/50 glow-blue relative overflow-hidden transition-all duration-300";
+                badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-[#3B82F6] animate-ping"></span> Próximo Treino • Hoje`;
+                title.textContent = "Treino C — Pernas Completo & Core";
+                muscles.textContent = "Quadríceps • Posteriores • Panturrilhas • Abdômen";
+                duration.textContent = "~65 min";
+                exChip.textContent = "6 exercícios";
+                setsChip.textContent = "18 séries válidas";
+                ctaLabel.textContent = "Iniciar Treino C";
+            } else {
+                // Após concluir o Treino C, o próximo foco passa a ser o Treino D (Sexta)
+                heroCard.className = "p-4 rounded-2xl bg-gradient-hero-workout border border-[#22C55E]/50 relative overflow-hidden transition-all duration-300";
+                badge.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#22C55E]/20 border border-[#22C55E]/40 text-[#22C55E] text-[10px] font-mono font-bold uppercase tracking-wider";
+                badge.innerHTML = `✓ Treino C Concluído • Próximo: Amanhã`;
+                title.textContent = "Treino D — Ombros & Trapézio";
+                muscles.textContent = "Deltoide Anterior • Lateral • Posterior • Trapézio";
+                duration.textContent = "~50 min";
+                exChip.textContent = "5 exercícios";
+                setsChip.textContent = "16 séries válidas";
+                ctaLabel.textContent = "Ver Prévia do Treino D";
+            }
+        }
+
+        // Renderiza a Barra de Cardio
+        function renderCardioTracker() {
+            const pct = Math.min(100, Math.round((state.cardioMinutes / state.cardioGoal) * 100));
+            const remaining = Math.max(0, state.cardioGoal - state.cardioMinutes);
+
+            document.getElementById('cardio-current').textContent = state.cardioMinutes;
+            document.getElementById('cardio-progress-bar').style.width = `${pct}%`;
+            document.getElementById('cardio-sessions-label').textContent = `${state.cardioSessions} sessões • Esteira Inclinada & Bike`;
+
+            const badge = document.getElementById('cardio-percent-badge');
+            const remLabel = document.getElementById('cardio-remaining');
+
+            if (pct >= 100) {
+                badge.textContent = `✓ ${pct}% (Meta Batida!)`;
+                badge.className = "text-xs font-mono font-bold text-[#22C55E] tabular-nums";
+                remLabel.textContent = "Meta semanal de cardio concluída!";
+                remLabel.className = "text-[#22C55E] font-semibold";
+            } else {
+                badge.textContent = `${pct}% da meta`;
+                badge.className = "text-xs font-mono font-bold text-[#F59E0B] tabular-nums";
+                remLabel.textContent = `Faltam ${remaining} min para fechar`;
+                remLabel.className = "text-[#9CA3AF]";
+            }
+        }
+
+        // Renderiza a Lista Vertical do Split Semanal (Realizados vs Pendentes)
+        function renderSplitList() {
+            const list = document.getElementById('weekly-split-list');
+            list.innerHTML = '';
+
+            state.workouts.forEach((w, idx) => {
+                let borderClass = 'border-[#2A2D3A]';
+                let iconBox = '';
+                let statusPill = '';
+
+                if (w.status === 'done') {
+                    borderClass = 'border-[#22C55E]/30 bg-[#22C55E]/[0.05]';
+                    iconBox = `<div class="w-9 h-9 rounded-xl bg-[#22C55E] text-[#0F1016] flex items-center justify-center font-bold flex-shrink-0 shadow"><i data-lucide="check" class="w-4 h-4 stroke-[3]"></i></div>`;
+                    statusPill = `<span class="px-2 py-0.5 rounded-md bg-[#22C55E]/15 text-[#22C55E] font-mono text-[10px] font-bold">Concluído</span>`;
+                } else if (w.status === 'today') {
+                    borderClass = 'border-[#2563EB]/60 bg-[#2563EB]/[0.08]';
+                    iconBox = `<div class="w-9 h-9 rounded-xl bg-gradient-cta text-white font-mono font-extrabold text-xs flex items-center justify-center flex-shrink-0 shadow">${w.id}</div>`;
+                    statusPill = `<span class="px-2 py-0.5 rounded-md bg-[#2563EB]/20 text-[#60A5FA] font-mono text-[10px] font-bold">Hoje</span>`;
+                } else if (w.status === 'missed') {
+                    borderClass = 'border-[#EF4444]/40 bg-[#EF4444]/[0.06]';
+                    iconBox = `<div class="w-9 h-9 rounded-xl bg-[#EF4444]/20 border border-[#EF4444] text-[#EF4444] font-mono font-bold text-xs flex items-center justify-center flex-shrink-0"><i data-lucide="x" class="w-4 h-4"></i></div>`;
+                    statusPill = `<span class="px-2 py-0.5 rounded-md bg-[#EF4444]/15 text-[#EF4444] font-mono text-[10px] font-bold">Perdido</span>`;
+                } else {
+                    iconBox = `<div class="w-9 h-9 rounded-xl bg-[#14161D] border border-[#2A2D3A] text-[#9CA3AF] font-mono font-bold text-xs flex items-center justify-center flex-shrink-0">${w.id}</div>`;
+                    statusPill = `<span class="px-2 py-0.5 rounded-md bg-[#2A2D3A]/60 text-[#9CA3AF] font-mono text-[10px]">Pendente</span>`;
+                }
+
+                const card = document.createElement('div');
+                card.className = `rounded-2xl bg-[#1C1E26] border ${borderClass} overflow-hidden transition-all`;
+
+                const exercisesHtml = w.expanded ? `
+                    <div class="px-3.5 pb-3 pt-2 border-t border-[#2A2D3A]/70 bg-[#14161D]/60 space-y-2">
+                        ${w.exercises.map(ex => `
+                            <div class="flex items-center justify-between text-[11px]">
+                                <div>
+                                    <p class="font-semibold text-[#F3F4F6]">${ex.name}</p>
+                                    <p class="text-[10px] text-[#9CA3AF]">${ex.sets}</p>
+                                </div>
+                                <span class="font-mono font-bold text-[#3B82F6] bg-[#0066FF]/10 px-2 py-0.5 rounded border border-[#0066FF]/20 tabular-nums">
+                                    ${ex.top}
+                                </span>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : '';
+
+                card.innerHTML = `
+                    <button onclick="toggleWorkoutExpand(${idx})" class="w-full p-3 text-left flex items-center justify-between gap-2.5 hover:bg-[#252834]/50 transition">
+                        <div class="flex items-center gap-3 min-w-0">
+                            ${iconBox}
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-1.5">
+                                    <span class="text-xs font-bold text-[#F3F4F6] truncate">${w.code}: ${w.name}</span>
+                                </div>
+                                <p class="text-[11px] text-[#9CA3AF] truncate mt-0.5">
+                                    ${w.dayText} • <span class="font-mono text-[#F3F4F6]/80 tabular-nums">${w.volume}</span>
+                                </p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 flex-shrink-0">
+                            ${statusPill}
+                            <i data-lucide="${w.expanded ? 'chevron-up' : 'chevron-down'}" class="w-4 h-4 text-[#9CA3AF]"></i>
+                        </div>
+                    </button>
+                    ${exercisesHtml}
+                `;
+
+                list.appendChild(card);
+            });
+        }
+
+        // Atualiza KPIs Globais (Contagem de Treinos, Tonelagem, Séries)
+        function updateGlobalKPIs() {
+            const doneWorkouts = state.workouts.filter(w => w.status === 'done');
+            const totalWorkouts = state.workouts.length;
+            const doneCount = doneWorkouts.length;
+            const adherence = Math.round((doneCount / totalWorkouts) * 100);
+
+            document.getElementById('week-count-badge').textContent = `${doneCount} de ${totalWorkouts} treinos feitos`;
+            document.getElementById('header-adherence-text').textContent = `Adesão: ${adherence}%`;
+
+            // Soma séries válidas e tonelagem
+            const validSets = doneWorkouts.reduce((acc, w) => acc + w.sets, 0);
+            const totalPlannedSets = state.workouts.reduce((acc, w) => acc + w.sets, 0);
+            document.getElementById('kpi-sets').textContent = `${validSets}/${totalPlannedSets}`;
+
+            const tonnage = state.nextWorkoutDone ? '45.0t' : '26.8t';
+            document.getElementById('kpi-volume').textContent = tonnage;
+
+            const totalMinutes = (doneCount * 60) + state.cardioMinutes;
+            const hrs = Math.floor(totalMinutes / 60);
+            const mins = totalMinutes % 60;
+            document.getElementById('kpi-time').textContent = `${hrs}h ${String(mins).padStart(2, '0')}m`;
+        }
+
+        // ==========================================
+        // AÇÕES INTERATIVAS
+        // ==========================================
+        function toggleWorkoutExpand(index) {
+            state.workouts[index].expanded = !state.workouts[index].expanded;
+            renderAll();
+        }
+
+        function toggleNextWorkoutComplete() {
+            state.nextWorkoutDone = !state.nextWorkoutDone;
+
+            const quiDay = state.days.find(d => d.id === 'qui');
+            const sexDay = state.days.find(d => d.id === 'sex');
+            const workoutC = state.workouts.find(w => w.id === 'C');
+            const workoutD = state.workouts.find(w => w.id === 'D');
+            const simBtnTitle = document.getElementById('sim-workout-title');
+
+            if (state.nextWorkoutDone) {
+                quiDay.status = 'done';
+                quiDay.summaryMeta = 'Concluído agora • 64 min • 18.200 kg';
+                sexDay.status = 'today';
+                workoutC.status = 'done';
+                workoutC.dayText = 'Realizado • Qui (03/12)';
+                workoutC.volume = '18.200 kg';
+                workoutD.status = 'today';
+                workoutD.dayText = 'Próximo • Sex (04/12)';
+                simBtnTitle.textContent = 'Desfazer Conclusão do Treino C';
+                showToast('Treino C concluído! Métricas semanais atualizadas.', '#22C55E');
+            } else {
+                quiDay.status = 'today';
+                quiDay.summaryMeta = 'Agendado • 6 exercícios • ~65 min';
+                sexDay.status = 'pending';
+                workoutC.status = 'today';
+                workoutC.dayText = 'Hoje • Qui (03/12)';
+                workoutC.volume = 'Est. 18.200 kg';
+                workoutD.status = 'pending';
+                workoutD.dayText = 'Agendado • Sex (04/12)';
+                simBtnTitle.textContent = 'Concluir Próximo Treino (Treino C)';
+                showToast('Treino C restaurado para agendado.', '#3B82F6');
+            }
+
+            renderAll();
+        }
+
+        function addCardioMinutes(mins) {
+            state.cardioMinutes += mins;
+            state.cardioSessions += 1;
+            renderCardioTracker();
+            updateGlobalKPIs();
+            showToast(`+${mins} min de cardio registrados! (${state.cardioMinutes}/${state.cardioGoal} min)`, '#F59E0B');
+        }
+
+        function toggleMissedDay() {
+            state.simulatedMissed = !state.simulatedMissed;
+            const sabDay = state.days.find(d => d.id === 'sab');
+            const workoutE = state.workouts.find(w => w.id === 'E');
+
+            if (state.simulatedMissed) {
+                sabDay.status = 'missed';
+                sabDay.summaryMeta = 'Sessão perdida • Reagendar para Domingo?';
+                workoutE.status = 'missed';
+                workoutE.dayText = 'Não realizado • Sáb (05/12)';
+                state.selectedDayId = 'sab';
+                showToast('Simulação de treino perdido ativada (#EF4444)', '#EF4444');
+            } else {
+                sabDay.status = 'pending';
+                sabDay.summaryMeta = 'Agendado • 6 exercícios • ~55 min';
+                workoutE.status = 'pending';
+                workoutE.dayText = 'Agendado • Sáb (05/12)';
+                state.selectedDayId = 'qui';
+                showToast('Status de sábado restaurado para pendente.', '#3B82F6');
+            }
+
+            renderAll();
+        }
+
+        function resetDashboard() {
+            state = {
+                days: JSON.parse(JSON.stringify(initialWeekDays)),
+                workouts: JSON.parse(JSON.stringify(initialSplitWorkouts)),
+                selectedDayId: 'qui',
+                cardioMinutes: 105,
+                cardioGoal: 150,
+                cardioSessions: 3,
+                nextWorkoutDone: false,
+                simulatedMissed: false
+            };
+            document.getElementById('sim-workout-title').textContent = 'Concluir Próximo Treino (Treino C)';
+            renderAll();
+            showToast('Dashboard restaurada ao estado inicial.', '#0066FF');
+        }
+
+        function startWorkoutToast() {
+            if (!state.nextWorkoutDone) {
+                showToast('Iniciando cronômetro do Treino C — Pernas Completo!', '#0066FF');
+            } else {
+                showToast('Abrindo ficha detalhada do Treino D — Ombros.', '#3B82F6');
+            }
+        }
+
+        let toastTimer = null;
+        function showToast(msg, color = '#0066FF') {
+            const toast = document.getElementById('toast');
+            document.getElementById('toast-msg').textContent = msg;
+            document.getElementById('toast-dot').style.backgroundColor = color;
+
+            toast.classList.remove('translate-y-[-150%]', 'opacity-0');
+            toast.classList.add('translate-y-0', 'opacity-100');
+
+            if (toastTimer) clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.remove('translate-y-0', 'opacity-100');
+                toast.classList.add('translate-y-[-150%]', 'opacity-0');
+            }, 2600);
+        }
+
+        function renderAll() {
+            renderWeekStrip();
+            renderDayDrawer();
+            renderHeroWorkout();
+            renderCardioTracker();
+            renderSplitList();
+            updateGlobalKPIs();
+            lucide.createIcons();
+        }
+
+        window.onload = function () {
+            renderAll();
+        };
+    </script>
+</body>
+</html>

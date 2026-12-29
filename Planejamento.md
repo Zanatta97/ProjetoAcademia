@@ -1,6 +1,6 @@
 # Planejamento — Projeto Academia
 
-> Atualizado em 2026-10-30
+> Atualizado em 2026-12-29
 
 ## Domínio
 
@@ -10,8 +10,8 @@ o progresso por treino, por exercício e na semana, incluindo o cardio.
 
 Entidades centrais:
 
-- **UserProfile**: dados do usuário além do Identity (altura, meta semanal de cardio, descanso
-  padrão)
+- **UserProfile**: dados do usuário além do Identity (nome, altura, meta semanal de cardio,
+  descanso padrão)
 - **WeightEntry**: histórico de peso corporal
 - **Exercise**: catálogo de exercícios (base global + exercícios do usuário)
 - **Workout**: ficha de treino (nome, dias da semana), com **WorkoutExercise** e **PlannedSet**
@@ -27,8 +27,8 @@ edita pela API, e o `ApiLog`, que só o perfil `Admin` lê.
 
 | Camada | Escolha |
 |---|---|
-| Backend | .NET 10 (LTS), ASP.NET Core com controllers |
-| Banco | SQL Server (Azure SQL Database em produção) |
+| Backend | .NET 11, ASP.NET Core com controllers (ver **Versão do .NET**) |
+| Banco | SQL Server (Azure SQL Database em produção, por enquanto) |
 | ORM | EF Core + `Microsoft.EntityFrameworkCore.SqlServer`, com `EFCore.NamingConventions` (tabelas e colunas em snake_case) |
 | Mapeamento | Manual: extensões `ToResponse()` em classes `...Mappings`, por feature, na `Application` |
 | Validação | FluentValidation (validators por request, na `Application`) |
@@ -41,16 +41,23 @@ edita pela API, e o `ApiLog`, que só o perfil `Admin` lê.
 | Notificação | `expo-notifications` (notificação local agendada) |
 | Som / vibração | `expo-audio` + `expo-haptics` |
 | Ícones | `lucide-react-native` |
-| Testes backend | xUnit + FluentAssertions + NSubstitute; integração com `WebApplicationFactory` + Testcontainers (SQL Server) |
+| Testes backend | xUnit + FluentAssertions + NSubstitute; integração com `WebApplicationFactory` + LocalDB (SQL Server) |
 | Testes frontend | Jest (`jest-expo`) + React Native Testing Library |
 
 Detalhes do frontend (estado, data fetching, estrutura de telas) ficam para o `frontend:planejar`,
 que grava o planejamento próprio do front.
 
+### Versão do .NET
+
+- **Hoje:** .NET 11 (`net11.0` em todos os projetos da solução).
+- **Política:** sempre a versão estável mais recente, inclusive as que não são LTS.
+- **Próxima LTS:** .NET 12, prevista para novembro de 2027. Depois dela a política continua a mesma.
+
 ### Hospedagem
 
-- **API e banco:** Azure pessoal, com a API no Azure App Service e o banco no Azure SQL Database. Se
-  o app abrir para outros usuários, a hospedagem é revista.
+- **API e banco:** Azure pessoal, com a API no Azure App Service e o banco no Azure SQL Database. É
+  **provisória**: vale por enquanto, e o destino futuro não foi definido. Se o app abrir para outros
+  usuários, a hospedagem é revista.
 - **App:** build interno (APK), instalado manualmente no aparelho. Sem loja por enquanto.
 - **Atualização do app:** toda versão nova é um APK novo, instalado por cima do anterior. Sem
   atualização pelo ar (EAS Update) por enquanto. O APK novo precisa da **mesma chave de
@@ -58,11 +65,25 @@ que grava o planejamento próprio do front.
   local e as sessões ainda não sincronizadas.
 - **Segredos** (connection string): `dotnet user-secrets` em desenvolvimento, configuração do
   serviço no Azure em produção.
-- **Deploy da API:** workflow no repo da API, com build e testes em `ubuntu-latest` (o Testcontainers
-  exige Docker Linux) e publicação no App Service.
+- **Deploy da API:** workflow no repo da API. A meta é build e testes em `windows-latest`
+  antes da publicação no App Service. O runner precisa ser Windows porque os testes de integração
+  usam o LocalDB, que só existe nele. **Estado atual:** o `main_fullset.yml` já roda em
+  `windows-latest`, faz build e publica, mas ainda **não executa os testes**.
 - **Migration em produção:** script de `dotnet ef migrations script --idempotent`, aplicado
   manualmente. Nunca automática, nem no pipeline nem na subida da API.
 - **Chaves do Data Protection** (assinam o bearer token): persistidas pelo App Service.
+
+O que depende do Azure e precisa ser revisto numa troca de hospedagem:
+
+- **App Service:** hospeda a API.
+- **Azure SQL com auto-pause:** é o motivo do `EnableRetryOnFailure`, do `/health` sem checar o banco
+  e de nada acessar o banco na subida.
+- **Chaves do Data Protection:** quem persiste é o App Service. Fora dele, a API precisa configurar
+  onde guardá-las; se elas se perdem, os tokens emitidos deixam de valer.
+- **Proxy:** o `UseForwardedHeaders` confia em qualquer proxy, o que só é seguro com o App Service como
+  única entrada.
+- **Segredos:** ficam na configuração do serviço.
+- **Workflow de deploy:** o login e a publicação usam as actions do Azure.
 
 ### Tempo em segundo plano: como funciona
 
@@ -98,6 +119,28 @@ Sincronização das sessões:
   `(user_id, client_id)`: um reenvio devolve a sessão já gravada, sem duplicar.
 - Até receber o `Id` do servidor, a sessão fica marcada como pendente no SQLite e o app tenta de
   novo quando a conexão volta.
+
+### Sessão esquecida em andamento
+
+Treino ou cardio que nunca foi finalizado fica no SQLite sem `FinishedAt`. Tudo se resolve no app:
+a API ainda não recebeu a sessão.
+
+- **Quando perguntar:** ao abrir o app, se a última atividade da sessão em andamento foi há mais de
+  3 horas. Com menos que isso, o app volta direto para a tela da sessão.
+- **Última atividade:** no treino, o `CompletedAt` da última série (sem série, o `StartedAt`). No
+  cardio, o `StartedAt`, porque ele não tem eventos intermediários.
+- **Opções:** finalizar informando o término, ou descartar.
+- **Término sugerido:** no treino, o `CompletedAt` da última série. No cardio, nenhum: o cronômetro
+  continuou contando, e "agora" daria um cardio de horas. O usuário informa o término ou a duração em
+  minutos, e o app calcula o `FinishedAt`.
+- **Validação no app:** o término não pode ser anterior à última atividade nem posterior a agora.
+- **Treino sem nenhuma série:** só pode ser descartado, para não gerar sessão de volume zero.
+- **Descartar:** apaga a sessão do SQLite (no treino, com as séries), com confirmação, porque não tem
+  volta. Nada vai para a API.
+- **Depois de finalizar:** segue a sincronização acima. O `DurationSeconds` é calculado a partir do
+  término informado.
+- **Treino e cardio abertos ao mesmo tempo:** uma pergunta por vez, começando pela sessão mais
+  antiga.
 
 ## Arquitetura
 
@@ -144,7 +187,8 @@ ProjetoAcademia/
 ├── Planejamento.md
 ├── CLAUDE.md
 ├── docs/
-├── prot_tipo_app_de_academia_for_a_foco.html   (protótipo visual)
+├── prot_tipo_app_de_academia_for_a_foco.html          (protótipo visual)
+├── dashboard_de_treinos_semanais_for_a_foco.html      (protótipo visual do dashboard)
 ├── ProjetoAcademiaAPI/      (submodule)
 └── ProjetoAcademiaFront/    (submodule)
 ```
@@ -163,13 +207,20 @@ ProjetoAcademiaAPI/
 │   │   ├── Exceptions/        (DomainException, NotFoundException, ConflictException)
 │   │   └── Common/            (EntityBase, IUserOwned)
 │   ├── ProjetoAcademiaAPI.Application/
-│   │   ├── Abstractions/      (ICurrentUser, IUnitOfWork, IApiLogSwitch, I...Repository)
+│   │   ├── Interfaces/        (ICurrentUser, IUnitOfWork, IApiLogSwitch)
+│   │   │   └── Repositories/  (I...Repository)
 │   │   ├── Common/            (PaginationParameters, PagedResponse<T>)
 │   │   └── Features/
 │   │       └── <Feature>/     (UseCases, Requests, Responses, Validators, Mappings)
 │   ├── ProjetoAcademiaAPI.Infra/
-│   │   ├── Persistence/       (AppDbContext, Configurations, Migrations, Repositories, Seed)
-│   │   └── Identity/
+│   │   ├── Configuration/     (...Configuration do EF Core)
+│   │   ├── Context/           (AppDbContext, ToPagedResponseAsync, Errors)
+│   │   ├── DI/                (registro dos serviços da Infra)
+│   │   ├── Extensions/        (extensões de configuração do EF Core)
+│   │   ├── Identity/          (AppRoles, AppUserManager, AppIdentityErrorDescriber)
+│   │   ├── Migrations/
+│   │   ├── Repositories/
+│   │   └── Seed/
 │   └── ProjetoAcademiaAPI.Api/
 │       ├── Controllers/
 │       ├── Configuration/     (extensões de registro, Options, transformer do OpenAPI)
@@ -192,12 +243,13 @@ Ordem do pipeline:
 
 ```
 UseForwardedHeaders → UseSerilogRequestLogging → RequestLoggingMiddleware → UseExceptionHandler
-→ UseHsts → UseHttpsRedirection → UseCors → UseRateLimiter → UseAuthentication → UseAuthorization
-→ endpoints
+→ UseStatusCodePages → UseHsts → UseHttpsRedirection → UseCors → UseRateLimiter → UseAuthentication
+→ UseAuthorization → endpoints
 ```
 
 `UseCors` vem antes do rate limiter para a resposta 429 levar os headers. O log vem por fora do
-exception handler para capturar a resposta de erro.
+exception handler para capturar a resposta de erro. `UseStatusCodePages` dá corpo `ProblemDetails` às
+respostas que sairiam só com o status: 401, 403, 404 e 405.
 
 | Assunto | Regra |
 |---|---|
@@ -248,7 +300,7 @@ inicial.
 - **Retenção:** a limpeza roda no próprio worker, depois de um flush, se passaram 24 h da última. Sem
   timer, para não acordar o banco pausado.
 - **Exceção:** chega ao middleware por `context.Items`, gravada pelo `GlobalExceptionHandler`.
-- **Endpoints** (`AdminLogsController`, policy `AdminOnly` em todas as ações): `GET /api/admin/logs`,
+- **Endpoints** (`ApiLogController`, policy `AdminOnly` em todas as ações): `GET /api/admin/logs`,
   `GET /api/admin/logs/{id}`, `GET /api/admin/logs/settings`, `PUT /api/admin/logs/settings`. A lista
   é paginada, sem corpo, com os filtros `from`, `to`, `userId`, `path`, `statusCode` e `onlyErrors`.
 - **Configuração** (seção `ApiLogging`): `RetentionDays` (30), `MaxBodyLength` (4000), `IgnoredPaths`
@@ -262,8 +314,10 @@ Regras gerais:
 - Usuário: `Guid` do Identity. `UserProfile` usa o próprio `UserId` como chave (1:1).
 - Toda entidade de usuário tem `UserId`.
 - Datas e horas: `DateTimeOffset` em UTC, `datetimeoffset` no banco, ISO 8601 na API. Datas sem hora
-  (`WeightEntry.RecordedOn`): `DateOnly` (`date` no banco).
-- Peso e carga: `decimal(6,2)` em kg.
+  (`WeightEntry.EntryDate`): `DateOnly` (`date` no banco).
+- Decimais: `decimal(6,2)` é o padrão. `WorkoutSession.TotalVolumeKg` é `decimal(10,2)`, porque a soma
+  da sessão passa fácil de 9.999,99.
+- Peso corporal em kg. Carga na unidade informada pelo usuário (ver **Carga e tipo de peso**).
 - `Exercise` e `Workout` não são apagados de verdade: são arquivados (`IsArchived`), para o
   histórico continuar com o nome.
 - O histórico **não depende da ficha**: `SessionSet` guarda exercício, tipo, carga e repetições no
@@ -271,21 +325,21 @@ Regras gerais:
 - `SessionSet.PlannedSetId` é referência informativa, **sem FK**: remontar a ficha apaga `PlannedSet`,
   e uma FK quebraria o histórico e as sessões offline ainda não enviadas.
 - O `/register` do `MapIdentityApi` não cria `UserProfile`. `GET /api/profile` devolve valores padrão
-  até o primeiro `PUT`. Sugestão de padrão: `DefaultRestSeconds` 90, `WeeklyCardioGoalMinutes` 0.
+  até o primeiro `PUT`. Sugestão de padrão: `DefaultRestTimeSeconds` 90, `WeeklyCardioGoalMinutes` 0.
 - `ApiLog` não é entidade de usuário: não implementa `IUserOwned`, não tem filtro global nem FK para
   o usuário, porque o log sobrevive ao usuário e pode ser anônimo. Tabela `api_logs`, índice em
   `occurred_at`.
 
 | Entidade | Campos |
 |---|---|
-| `UserProfile` | `UserId` (PK), `HeightCm`, `WeeklyCardioGoalMinutes`, `DefaultRestSeconds`, `TimeZone` (IANA, ex.: `America/Sao_Paulo`) |
-| `WeightEntry` | `Id`, `UserId`, `RecordedOn`, `WeightKg` |
-| `Exercise` | `Id`, `UserId` (nulo = global), `Name`, `MuscleGroup`, `IsArchived` |
-| `Workout` | `Id`, `UserId`, `Name`, `DaysOfWeek` (flags), `IsArchived` |
-| `WorkoutExercise` | `Id`, `UserId`, `WorkoutId`, `ExerciseId`, `Order`, `RestSeconds` (opcional, sobrepõe o padrão do perfil) |
-| `PlannedSet` | `Id`, `UserId`, `WorkoutExerciseId`, `Order`, `Quantity`, `SetType`, `TargetRepsMin`, `TargetRepsMax` (nulo = número único) |
-| `WorkoutSession` | `Id`, `UserId`, `ClientId`, `WorkoutId`, `StartedAt`, `FinishedAt`, `DurationSeconds`, `TotalVolumeKg` |
-| `SessionSet` | `Id`, `UserId`, `WorkoutSessionId`, `ExerciseId`, `PlannedSetId` (nulo = série extra; sem FK), `Order`, `SetType`, `WeightKg`, `Reps`, `CompletedAt`, `IsPersonalRecord` |
+| `UserProfile` | `UserId` (PK), `Name` (opcional), `HeightCm`, `WeeklyCardioGoalMinutes`, `DefaultRestTimeSeconds`, `TimeZone` (IANA, ex.: `America/Sao_Paulo`) |
+| `WeightEntry` | `Id`, `UserId`, `EntryDate`, `WeightKg` |
+| `Exercise` | `Id`, `UserId` (nulo = global), `Name`, `MuscleGroup`, `IsArchived`, `Observations` (opcional) |
+| `Workout` | `Id`, `UserId`, `Name`, `DaysOfWeek` (flags), `IsArchived`, `Observations` (opcional) |
+| `WorkoutExercise` | `Id`, `UserId`, `WorkoutId`, `ExerciseId`, `Order`, `RestSeconds` (opcional, sobrepõe o padrão do perfil), `Observations` (opcional) |
+| `PlannedSet` | `Id`, `UserId`, `WorkoutExerciseId`, `Order`, `Quantity`, `SetType`, `TargetRepsMin`, `TargetRepsMax` (nulo = número único), `DropTargetReps` (repetições de cada etapa do drop) |
+| `WorkoutSession` | `Id`, `UserId`, `ClientId`, `WorkoutId`, `StartedAt`, `FinishedAt`, `DurationSeconds`, `TotalVolumeKg`, `Observations` (opcional) |
+| `SessionSet` | `Id`, `UserId`, `WorkoutSessionId`, `ExerciseId`, `PlannedSetId` (nulo = série extra; sem FK), `Order`, `SetType`, `Weight`, `WeightType`, `WeightKg` (nulo = placa), `Reps`, `CompletedAt`, `IsPersonalRecord`, `Observations` (opcional) |
 | `CardioSession` | `Id`, `UserId`, `ClientId`, `StartedAt`, `FinishedAt`, `DurationSeconds` |
 | `ApiLog` | `Id`, `TraceId`, `OccurredAt`, `Method`, `Path`, `QueryString`, `StatusCode`, `ElapsedMs`, `UserId` (nulo = anônimo; sem FK), `RequestBody`, `ResponseBody`, `ExceptionMessage`, `StackTrace`, `IsError` |
 
@@ -293,14 +347,25 @@ Enums (gravados como texto no banco e expostos como texto na API):
 
 - `SetType`: `WarmUp` (Aquecimento), `Feeder` (Preparação), `Working` (Trabalho), `Drop`. Outros
   tipos entram conforme a necessidade.
-- `MuscleGroup`: lista fixa (peito, costas, ombros, bíceps, tríceps, antebraço, quadríceps,
-  posterior, glúteos, panturrilha, abdômen, corpo inteiro)
+- `MuscleGroup`: lista fixa de 14 valores (peito, costas, ombros, bíceps, tríceps, antebraço,
+  quadríceps, posterior, glúteos, panturrilha, abdômen, corpo inteiro, trapézio (`Trapezius`),
+  adutores (`Adductors`))
+- `WeightType`: `Kg`, `Lb`, `Plate` (placa)
 - `DaysOfWeek`: flags de segunda a domingo
 
 Repetições alvo (`PlannedSet`): o usuário escolhe entre número único e faixa.
 
 - Número único: `TargetRepsMin` preenchido, `TargetRepsMax` nulo (ex.: 10).
 - Faixa: os dois preenchidos, com `TargetRepsMax > TargetRepsMin` (ex.: 6–8).
+- Drop: `DropTargetReps` traz as repetições de cada etapa. É obrigatório, com ao menos 2 valores,
+  quando o `SetType` é `Drop`.
+
+### Carga e tipo de peso
+
+- `SessionSet` guarda a carga como o usuário informou: `Weight` + `WeightType`.
+- `WeightKg` é a carga convertida para kg, com 1 lb = 0,45359237 kg, arredondada em 2 casas. Fica nulo
+  quando o tipo é `Plate`: o peso real da placa varia por máquina.
+- Só no cálculo de volume, a placa é estimada em 5 kg.
 
 Calculados, não gravados:
 
@@ -310,8 +375,8 @@ Calculados, não gravados:
 Calculados ao finalizar e gravados na sessão (para o dashboard não somar série por série):
 
 - `DurationSeconds` = `FinishedAt - StartedAt`
-- `TotalVolumeKg` = soma de `WeightKg × Reps` das séries que contam como volume: `Working` e
-  `Drop`. `WarmUp` e `Feeder` ficam fora.
+- `TotalVolumeKg` = soma de carga em kg × `Reps` das séries que contam como volume: `Working` e
+  `Drop`. `WarmUp` e `Feeder` ficam fora. A carga em kg é o `WeightKg` ou, na placa, `Weight` × 5 kg.
 - `SessionSet.IsPersonalRecord`: calculado pela API ao receber a sessão (regra em **Recorde
   pessoal**, abaixo).
 
@@ -319,7 +384,11 @@ Calculados ao finalizar e gravados na sessão (para o dashboard não somar séri
 
 - Conta como PR a série de `Working` ou `Drop` com carga maior que qualquer série anterior do mesmo
   exercício; com a mesma carga, mais repetições que a melhor anterior nessa carga.
-- A primeira vez que o exercício é feito não gera PR.
+- As séries anteriores da mesma sessão também contam: 100 kg e depois 105 kg podem ser dois PRs.
+- Kg e lb são comparados juntos, convertidos para kg. Placa é comparada à parte, só com placa, pelo
+  número de placas.
+- A primeira série do exercício não gera PR, porque não há com o que comparar. Vale em separado para
+  kg/lb e para placa.
 - A resposta do `POST /api/workout-sessions` traz os PRs do dia, e o app os mostra no resumo do fim
   do treino. Sem conexão, o aviso aparece quando a sessão for sincronizada.
 
@@ -330,18 +399,21 @@ De segunda a domingo, no fuso (`TimeZone`) do perfil. O cardio entra como minuto
 
 ### Endpoints e paginação
 
-Endpoints (prefixo `/api`, recurso no plural em kebab-case): `profile`, `weight-entries`,
-`exercises`, `workouts`, `workout-sessions`, `cardio-sessions`, `dashboard/weekly`,
-`exercises/{id}/progress`, `admin/logs`. Autenticação em `/api/auth` (`MapIdentityApi`). Fora do
-prefixo: `/health`.
+Endpoints (prefixo `/api`, recurso no plural em kebab-case): `profile`, `profile/bmi`,
+`weight-entries`, `exercises`, `workouts`, `workouts/{id}/last-performance`, `workout-sessions`,
+`cardio-sessions`, `dashboard/weekly`, `dashboard/progress`, `exercises/{id}/progress`, `admin/logs`.
+Arquivar e desarquivar, em `exercises` e `workouts`: `POST {id}/archive` e `POST {id}/unarchive`.
+Autenticação em `/api/auth`
+(`MapIdentityApi`). Fora do prefixo: `/health`.
 
 | Paginam (`GET`) | Ordem fixa | Não paginam (`GET`) |
 |---|---|---|
 | `exercises` | `Name`, `Id` | `workouts` |
-| `weight-entries` | `RecordedOn` desc, `Id` desc | `exercises/{id}/progress` |
+| `weight-entries` | `EntryDate` desc, `Id` desc | `exercises/{id}/progress` |
 | `workout-sessions` | `StartedAt` desc, `Id` desc | `dashboard/weekly` |
-| `cardio-sessions` | `StartedAt` desc, `Id` desc | |
-| `admin/logs` | `OccurredAt` desc, `Id` desc | |
+| `cardio-sessions` | `StartedAt` desc, `Id` desc | `dashboard/progress` |
+| `admin/logs` | `OccurredAt` desc, `Id` desc | `profile/bmi` |
+| | | `workouts/{id}/last-performance` |
 
 - Query: `page` e `pageSize` (padrão 20, máximo 100, mínimos 1), em `PaginationParameters`, classe
   cujo setter limita o valor. Zero ou negativo não pode chegar ao `Skip`.
@@ -349,6 +421,14 @@ prefixo: `/health`.
   ordenação é estável e aplicada pelo repositório antes dela.
 - `exercises` aceita os filtros `search` e `muscleGroup`. A coluna `Name` usa collation que ignora
   acento (ex.: `Latin1_General_CI_AI`), para `biceps` achar `bíceps`.
+- `dashboard/progress` devolve, por exercício, a melhor série de cada dia no período (sem
+  paginação). Query: `startDate` e `endDate` (`DateOnly`, dias no fuso do perfil, `endDate` ≥
+  `startDate`) e `includeArchivedExercises` (bool). É a versão de todos os exercícios de
+  `exercises/{id}/progress`. Nos dois, um dia com séries em kg/lb e em placa gera dois pontos, um para
+  cada, porque as cargas não são comparáveis.
+- `profile/bmi` devolve o IMC, calculado com a altura do perfil e o último `WeightEntry`.
+- `workouts/{id}/last-performance` devolve, por exercício, as séries da última sessão daquela ficha em
+  que ele apareceu.
 - **Risco:** o máximo de 100 por página obriga o app a buscar várias páginas para montar o cache
   offline do catálogo.
 
@@ -425,8 +505,8 @@ Referência: `prot_tipo_app_de_academia_for_a_foco.html`, paleta "Força & Foco"
 ## Qualidade
 
 - **Testes:** backend com xUnit + FluentAssertions + NSubstitute; unitários em `Domain` e
-  `Application`, integração dos endpoints com `WebApplicationFactory` + Testcontainers com SQL Server
-  (exige Docker). Frontend com Jest + React Native Testing Library, priorizando a lógica do timer, o
+  `Application`, integração dos endpoints com `WebApplicationFactory` + LocalDB
+  (SQL Server, só no Windows). Frontend com Jest + React Native Testing Library, priorizando a lógica do timer, o
   cálculo de volume e a fila de sincronização.
 - **Logging:** o código usa `ILogger`. Por trás, Serilog lendo da configuração, com
   `UseSerilogRequestLogging`: console em todos os ambientes (JSON em produção) e arquivo só em
@@ -455,7 +535,8 @@ Registradas em 2026-10-29:
 - **Semana do dashboard:** segunda a domingo, no fuso do perfil.
 - **Recorde pessoal:** entra na liberação inicial, com aviso no fim do treino.
 - **Validação:** FluentValidation.
-- **Hospedagem:** Azure pessoal, com Azure App Service e Azure SQL Database.
+- **Hospedagem:** Azure pessoal, com Azure App Service e Azure SQL Database. Provisória (ver
+  2026-12-29).
 - **Distribuição do app:** build interno, instalado manualmente. Atualização só por APK novo, sem
   EAS Update.
 - **Local de trabalho:** sempre a partir da pasta pai.
@@ -479,18 +560,35 @@ Registradas em 2026-10-30:
   offline pendentes.
 - **Exceções:** `DomainException`, `NotFoundException` e `ConflictException` em `Domain/Exceptions`.
 - **Mock nos testes:** NSubstitute.
+- **Estrutura de pastas do backend:** vale a do projeto, com `Interfaces/` na `Application` no lugar
+  de `Abstractions/` e pastas direto na raiz da `Infra`, sem `Persistence/`.
+
+Registradas em 2026-12-01:
+
+- **Sessão esquecida em andamento:** treino ou cardio sem `FinishedAt` cuja última atividade passou
+  de 3 horas é finalizado com o término informado pelo usuário ou descartado. Decidido no app, sem a
+  API.
+
+Registradas em 2026-12-29:
+
+- **Versão do .NET:** sempre a estável mais recente, inclusive as não LTS. Hoje é a 11; a próxima LTS é
+  a 12, prevista para novembro de 2027, e a política continua a mesma depois dela.
+- **Hospedagem provisória:** o Azure fica por enquanto. O destino futuro não foi definido; o que rever
+  numa troca está em **Hospedagem**.
+- **Carga com tipo de peso:** kg, lb ou placa, com `WeightKg` nulo na placa. Kg e lb são comparados
+  juntos no PR; placa, só com placa. No volume, a placa é estimada em 5 kg.
+- **PR dentro da mesma sessão:** as séries da mesma sessão contam como anteriores. 100 kg e depois
+  105 kg podem ser dois PRs no mesmo treino.
+- **`DaysOfWeek` como texto:** gravado como texto (`"Monday, Wednesday"`), mesmo dificultando filtrar
+  por dia no SQL.
+- **Banco dos testes de integração:** LocalDB, sem Testcontainers. Os testes, inclusive no pipeline,
+  só rodam em Windows.
 
 ## Decisões em aberto
 
 - [ ] **Skill de teste do front:** a skill `frontend:criar-testes` assume Vitest (React web); o
   projeto usa Jest. Ao chegar a hora de testar o front, confirmar a criação de uma skill nova para
   React Native.
-- [ ] **PR dentro da mesma sessão:** as séries da mesma sessão contam como anteriores? O exemplo em
-  `docs/backend-base.md` diz que sim (100 kg e depois 105 kg são dois PRs). A alternativa é marcar só
-  a melhor série do exercício no dia.
-- [ ] **`DaysOfWeek` como texto:** com `[Flags]`, o texto vira `"Monday, Wednesday"`. Funciona, mas
-  dificulta filtrar no SQL por dia. Se o dashboard precisar disso no banco, `int` resolve melhor para
-  este enum.
 - [ ] **`/register` público:** mantido aberto, só com rate limit. Rever se o app abrir para outros
   usuários.
 - [ ] **"Esqueci a senha":** depende de um `IEmailSender` real. O padrão não envia e-mail.
